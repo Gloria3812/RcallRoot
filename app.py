@@ -1,0 +1,1287 @@
+"""
+知识体系管理与复习提醒工具 · 后端 API
+基于 Flask + SQLite，艾宾浩斯遗忘曲线自动排期
+"""
+import sqlite3
+import os
+import json
+import requests
+import base64
+from datetime import date, timedelta
+from flask import Flask, request, jsonify, send_from_directory
+
+app = Flask(__name__, static_folder="static")
+DB_PATH = "knowledge.db"
+
+# 艾宾浩斯复习间隔（天）
+EBBINGHAUS_INTERVALS = [0, 1, 2, 4, 7, 15, 30]
+
+# ==================== 数据库初始化 ====================
+
+def get_db():
+    """获取数据库连接"""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row  # 让查询结果可以用列名访问
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+def init_db():
+    """创建表（如果不存在）"""
+    conn = get_db()
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS subjects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT DEFAULT '#3B82F6',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS chapters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            sort_order INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS knowledge_points (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chapter_id INTEGER NOT NULL,
+            parent_id INTEGER DEFAULT NULL,
+            name TEXT NOT NULL,
+            note TEXT DEFAULT '',
+            status TEXT DEFAULT 'pending',
+            review_stage INTEGER DEFAULT 0,
+            review_count INTEGER DEFAULT 0,
+            next_review_date DATE DEFAULT (DATE('now')),
+            last_review_date DATE DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE,
+            FOREIGN KEY (parent_id) REFERENCES knowledge_points(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS review_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            review_date DATE NOT NULL UNIQUE,
+            count INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS error_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            point_id INTEGER NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            image_data TEXT DEFAULT '',
+            review_count INTEGER DEFAULT 0,
+            next_review_date DATE DEFAULT (DATE('now')),
+            last_review_date DATE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (point_id) REFERENCES knowledge_points(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS kp_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id INTEGER NOT NULL,
+            target_id INTEGER NOT NULL,
+            relation_type TEXT DEFAULT 'related',
+            note TEXT DEFAULT '',
+            FOREIGN KEY (source_id) REFERENCES knowledge_points(id) ON DELETE CASCADE,
+            FOREIGN KEY (target_id) REFERENCES knowledge_points(id) ON DELETE CASCADE,
+            UNIQUE(source_id, target_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_config (
+            key TEXT PRIMARY KEY,
+            value TEXT DEFAULT ''
+        );
+    """)
+    # 确保 ai_config 有默认行
+    for k, v in [("api_base", "https://api.openai.com/v1"), ("api_key", ""), ("model", "gpt-4o"), ("vision_model", "")]:
+        conn.execute("INSERT OR IGNORE INTO ai_config (key, value) VALUES (?, ?)", (k, v))
+    # 数据库迁移：为旧表添加 parent_id 列
+    try:
+        conn.execute("ALTER TABLE knowledge_points ADD COLUMN parent_id INTEGER DEFAULT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE")
+    except sqlite3.OperationalError:
+        pass  # 列已存在
+    conn.commit()
+    conn.close()
+
+# ==================== 工具函数 ====================
+
+def update_kp_status(kp_id):
+    """根据复习阶段自动更新知识点状态"""
+    conn = get_db()
+    kp = conn.execute("SELECT * FROM knowledge_points WHERE id = ?", (kp_id,)).fetchone()
+    if not kp:
+        conn.close()
+        return
+
+    today = date.today()
+    if kp["review_stage"] >= 6:
+        new_status = "mastered"
+    elif kp["next_review_date"] and date.fromisoformat(kp["next_review_date"]) < today:
+        new_status = "overdue"
+    else:
+        new_status = "pending"
+
+    conn.execute("UPDATE knowledge_points SET status = ? WHERE id = ?", (new_status, kp_id))
+    conn.commit()
+    conn.close()
+
+
+def batch_update_overdue():
+    """批量将所有超过复习日期且未掌握的知识点标记为 overdue"""
+    conn = get_db()
+    today = date.today().isoformat()
+    result = conn.execute("""
+        UPDATE knowledge_points
+        SET status = 'overdue'
+        WHERE next_review_date < ? AND status != 'mastered' AND review_stage < 6
+    """, (today,))
+    count = result.rowcount
+    conn.commit()
+    conn.close()
+    # batch_update_overdue completed
+
+
+def propagate_parent_status(conn, point_id):
+    """向上递归更新祖先节点的 status，基于其所有直接子节点的聚合状态。
+    优先级：overdue > pending > mastered"""
+    kp = conn.execute(
+        "SELECT parent_id FROM knowledge_points WHERE id = ?", (point_id,)
+    ).fetchone()
+    if not kp or not kp["parent_id"]:
+        return
+
+    parent_id = kp["parent_id"]
+    children = conn.execute(
+        "SELECT status FROM knowledge_points WHERE parent_id = ?", (parent_id,)
+    ).fetchall()
+
+    if not children:
+        return
+
+    statuses = {c["status"] for c in children}
+    if "overdue" in statuses:
+        new_status = "overdue"
+    elif "pending" in statuses:
+        new_status = "pending"
+    else:
+        new_status = "mastered"
+
+    conn.execute(
+        "UPDATE knowledge_points SET status = ? WHERE id = ?",
+        (new_status, parent_id)
+    )
+    # 继续向上传播
+    propagate_parent_status(conn, parent_id)
+
+# ==================== 首页 & 静态文件 ====================
+
+@app.route("/")
+def index():
+    return send_from_directory("static", "index.html")
+
+# ==================== 学科 API ====================
+
+@app.route("/api/subjects", methods=["GET"])
+def get_subjects():
+    """获取所有学科及其统计"""
+    batch_update_overdue()
+    conn = get_db()
+    subjects = conn.execute("SELECT * FROM subjects ORDER BY created_at").fetchall()
+    result = []
+    for s in subjects:
+        total = conn.execute("""
+            SELECT COUNT(*) FROM knowledge_points kp
+            JOIN chapters c ON kp.chapter_id = c.id
+            WHERE c.subject_id = ?
+        """, (s["id"],)).fetchone()[0]
+        mastered = conn.execute("""
+            SELECT COUNT(*) FROM knowledge_points kp
+            JOIN chapters c ON kp.chapter_id = c.id
+            WHERE c.subject_id = ? AND kp.status = 'mastered'
+        """, (s["id"],)).fetchone()[0]
+        result.append({
+            "id": s["id"],
+            "name": s["name"],
+            "color": s["color"],
+            "total": total,
+            "mastered": mastered,
+            "created_at": s["created_at"]
+        })
+    conn.close()
+    return jsonify(result)
+
+@app.route("/api/subjects", methods=["POST"])
+def create_subject():
+    """创建学科"""
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    color = data.get("color", "#3B82F6")
+    if not name:
+        return jsonify({"error": "学科名称不能为空"}), 400
+    conn = get_db()
+    try:
+        cursor = conn.execute(
+            "INSERT INTO subjects (name, color) VALUES (?, ?)",
+            (name, color)
+        )
+        conn.commit()
+        new_id = cursor.lastrowid
+        conn.close()
+        return jsonify({"id": new_id, "name": name, "color": color, "total": 0, "mastered": 0}), 201
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({"error": "学科名称已存在"}), 409
+
+@app.route("/api/subjects/<int:subject_id>", methods=["DELETE"])
+def delete_subject(subject_id):
+    """删除学科（级联删除章节和知识点）"""
+    conn = get_db()
+    conn.execute("DELETE FROM subjects WHERE id = ?", (subject_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已删除"})
+
+# ==================== 章节 API ====================
+
+@app.route("/api/subjects/<int:subject_id>/chapters", methods=["GET"])
+def get_chapters(subject_id):
+    """获取某学科下的所有章节"""
+    conn = get_db()
+    chapters = conn.execute(
+        "SELECT * FROM chapters WHERE subject_id = ? ORDER BY sort_order, id",
+        (subject_id,)
+    ).fetchall()
+    result = []
+    for ch in chapters:
+        kp_count = conn.execute(
+            "SELECT COUNT(*) FROM knowledge_points WHERE chapter_id = ?", (ch["id"],)
+        ).fetchone()[0]
+        result.append({
+            "id": ch["id"],
+            "name": ch["name"],
+            "sort_order": ch["sort_order"],
+            "kp_count": kp_count
+        })
+    conn.close()
+    return jsonify(result)
+
+@app.route("/api/subjects/<int:subject_id>/chapters", methods=["POST"])
+def create_chapter(subject_id):
+    """在某学科下创建章节"""
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    if not name:
+        return jsonify({"error": "章节名称不能为空"}), 400
+    conn = get_db()
+    cursor = conn.execute(
+        "INSERT INTO chapters (subject_id, name) VALUES (?, ?)",
+        (subject_id, name)
+    )
+    conn.commit()
+    new_id = cursor.lastrowid
+    conn.close()
+    return jsonify({"id": new_id, "name": name, "kp_count": 0}), 201
+
+@app.route("/api/chapters/<int:chapter_id>", methods=["PUT"])
+def update_chapter(chapter_id):
+    """更新章节名称"""
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    if not name:
+        return jsonify({"error": "章节名称不能为空"}), 400
+    conn = get_db()
+    conn.execute("UPDATE chapters SET name = ? WHERE id = ?", (name, chapter_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已更新"})
+
+@app.route("/api/chapters/<int:chapter_id>", methods=["DELETE"])
+def delete_chapter(chapter_id):
+    """删除章节（级联删除知识点）"""
+    conn = get_db()
+    conn.execute("DELETE FROM chapters WHERE id = ?", (chapter_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已删除"})
+
+# ==================== 知识点 API ====================
+
+@app.route("/api/chapters/<int:chapter_id>/points", methods=["GET"])
+def get_points(chapter_id):
+    """获取某章节下的所有知识点"""
+    conn = get_db()
+    points = conn.execute(
+        "SELECT * FROM knowledge_points WHERE chapter_id = ? ORDER BY id",
+        (chapter_id,)
+    ).fetchall()
+    result = []
+    for p in points:
+        result.append({
+            "id": p["id"],
+            "parent_id": p["parent_id"],
+            "chapter_id": p["chapter_id"],
+            "name": p["name"],
+            "note": p["note"],
+            "status": p["status"],
+            "review_stage": p["review_stage"],
+            "review_count": p["review_count"],
+            "next_review_date": p["next_review_date"],
+            "last_review_date": p["last_review_date"],
+            "created_at": p["created_at"]
+        })
+    conn.close()
+    return jsonify(result)
+
+@app.route("/api/chapters/<int:chapter_id>/points", methods=["POST"])
+def create_point(chapter_id):
+    """在章节下创建知识点（支持作为子节点），自动初始化复习计划"""
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    note = data.get("note", "").strip()
+    parent_id = data.get("parent_id")  # 可选：父知识点 ID，用于无限层级
+    if not name:
+        return jsonify({"error": "知识点名称不能为空"}), 400
+
+    # 如果指定了 parent_id，继承父节点的 chapter_id
+    actual_chapter_id = chapter_id
+    if parent_id:
+        conn = get_db()
+        parent = conn.execute("SELECT chapter_id FROM knowledge_points WHERE id = ?", (parent_id,)).fetchone()
+        if parent:
+            actual_chapter_id = parent["chapter_id"]
+        conn.close()
+
+    today = date.today().isoformat()
+    conn = get_db()
+    cursor = conn.execute(
+        """INSERT INTO knowledge_points (chapter_id, parent_id, name, note, status, review_stage, next_review_date)
+           VALUES (?, ?, ?, ?, 'pending', 0, ?)""",
+        (actual_chapter_id, parent_id, name, note, today)
+    )
+    conn.commit()
+    new_id = cursor.lastrowid
+    # 新增子节点后，父节点状态需要重新计算（父节点可能之前是 mastered，现在有了 pending 子节点）
+    if parent_id:
+        update_kp_status(parent_id)
+        conn2 = get_db()
+        propagate_parent_status(conn2, parent_id)
+        conn2.close()
+    conn.close()
+    return jsonify({
+        "id": new_id, "parent_id": parent_id, "name": name, "note": note,
+        "status": "pending", "review_stage": 0, "review_count": 0,
+        "next_review_date": today, "last_review_date": None
+    }), 201
+
+@app.route("/api/points/<int:point_id>", methods=["PUT"])
+def update_point(point_id):
+    """更新知识点名称或备注"""
+    data = request.get_json()
+    conn = get_db()
+    if "name" in data:
+        conn.execute("UPDATE knowledge_points SET name = ? WHERE id = ?",
+                     (data["name"].strip(), point_id))
+    if "note" in data:
+        conn.execute("UPDATE knowledge_points SET note = ? WHERE id = ?",
+                     (data["note"].strip(), point_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已更新"})
+
+@app.route("/api/points/<int:point_id>", methods=["DELETE"])
+def delete_point(point_id):
+    """删除知识点（级联删除子节点，向上传播状态）"""
+    conn = get_db()
+    kp = conn.execute("SELECT parent_id FROM knowledge_points WHERE id = ?", (point_id,)).fetchone()
+    parent_id = kp["parent_id"] if kp else None
+    conn.execute("DELETE FROM knowledge_points WHERE id = ?", (point_id,))
+    conn.commit()
+    # 删除后，父节点状态需要基于剩余子节点重新计算
+    if parent_id:
+        update_kp_status(parent_id)
+        # 用独立连接传播（update_kp_status 已关闭自己的连接）
+        conn2 = get_db()
+        propagate_parent_status(conn2, parent_id)
+        conn2.close()
+    conn.close()
+    return jsonify({"msg": "已删除"})
+
+# ==================== 复习核心 API ====================
+
+@app.route("/api/review/today", methods=["GET"])
+def get_today_reviews():
+    """获取今日需要复习的知识点列表，支持按学科筛选"""
+    batch_update_overdue()
+    today = date.today().isoformat()
+    subject_id = request.args.get("subject_id", type=int)
+
+    conn = get_db()
+    sql = """
+        SELECT kp.*, c.name as chapter_name, s.name as subject_name, s.color as subject_color, s.id as subject_id
+        FROM knowledge_points kp
+        JOIN chapters c ON kp.chapter_id = c.id
+        JOIN subjects s ON c.subject_id = s.id
+        WHERE kp.next_review_date <= ? AND kp.status != 'mastered'
+    """
+    params = [today]
+    if subject_id:
+        sql += " AND s.id = ?"
+        params.append(subject_id)
+    sql += " ORDER BY kp.next_review_date, s.name, c.name"
+
+    points = conn.execute(sql, params).fetchall()
+    result = []
+    for p in points:
+        result.append({
+            "id": p["id"],
+            "name": p["name"],
+            "note": p["note"],
+            "status": p["status"],
+            "review_stage": p["review_stage"],
+            "review_count": p["review_count"],
+            "next_review_date": p["next_review_date"],
+            "last_review_date": p["last_review_date"],
+            "chapter_name": p["chapter_name"],
+            "subject_name": p["subject_name"],
+            "subject_color": p["subject_color"],
+            "subject_id": p["subject_id"]
+        })
+    conn.close()
+    return jsonify(result)
+
+@app.route("/api/review/today/count", methods=["GET"])
+def get_today_count():
+    """获取今日待复习数量"""
+    batch_update_overdue()
+    today = date.today().isoformat()
+    conn = get_db()
+    count = conn.execute("""
+        SELECT COUNT(*) FROM knowledge_points
+        WHERE next_review_date <= ? AND status != 'mastered'
+    """, (today,)).fetchone()[0]
+    conn.close()
+    return jsonify({"count": count})
+
+def do_review(conn, point_id, custom_stage=None):
+    """执行一次复习操作，返回 (new_stage, new_status, next_review_date)。
+     custom_stage: 可选，指定复习阶段（用于闪卡模式的 'forgot'/'hard'/'easy' 操作）"""
+    kp = conn.execute("SELECT * FROM knowledge_points WHERE id = ?", (point_id,)).fetchone()
+    if not kp:
+        return None
+
+    today = date.today()
+
+    if custom_stage is not None:
+        new_stage = max(0, custom_stage)
+    else:
+        new_stage = kp["review_stage"] + 1
+
+    if new_stage >= len(EBBINGHAUS_INTERVALS):
+        next_date = None
+        status = "mastered"
+    else:
+        next_date = (today + timedelta(days=EBBINGHAUS_INTERVALS[new_stage])).isoformat()
+        status = "pending"
+
+    conn.execute("""
+        UPDATE knowledge_points
+        SET review_stage = ?, review_count = review_count + 1,
+            status = ?, next_review_date = ?, last_review_date = ?
+        WHERE id = ?
+    """, (new_stage, status, next_date, today.isoformat(), point_id))
+
+    conn.execute("""
+        INSERT INTO review_log (review_date, count) VALUES (?, 1)
+        ON CONFLICT(review_date) DO UPDATE SET count = count + 1
+    """, (today.isoformat(),))
+
+    # 向上传播状态：子节点被复习后，祖先节点的状态需要重新计算
+    propagate_parent_status(conn, point_id)
+
+    return (new_stage, status, next_date)
+
+
+@app.route("/api/points/<int:point_id>/review", methods=["POST"])
+def mark_reviewed(point_id):
+    """标记知识点为已复习"""
+    data = request.get_json(silent=True) or {}
+    custom_stage = data.get("stage")  # 闪卡模式可指定阶段
+
+    conn = get_db()
+    result = do_review(conn, point_id, custom_stage=custom_stage)
+    if not result:
+        conn.close()
+        return jsonify({"error": "知识点不存在"}), 404
+
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        "msg": "复习完成",
+        "new_stage": result[0],
+        "new_status": result[1],
+        "next_review_date": result[2]
+    })
+
+@app.route("/api/review/batch", methods=["POST"])
+def batch_review():
+    """批量标记知识点为已复习"""
+    data = request.get_json()
+    point_ids = data.get("ids", [])
+    if not point_ids:
+        return jsonify({"error": "请提供知识点ID列表"}), 400
+
+    conn = get_db()
+    count = 0
+    for pid in point_ids:
+        result = do_review(conn, pid)
+        if result:
+            count += 1
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": f"已复习 {count} 个知识点", "count": count})
+
+# ==================== 日历 API ====================
+
+@app.route("/api/review/calendar", methods=["GET"])
+def get_calendar():
+    """获取近 N 个月每天复习数量，用于热力图"""
+    months = request.args.get("months", 5, type=int)
+    # 计算起始月份
+    today = date.today()
+    start_month = today.month - months
+    start_year = today.year
+    while start_month <= 0:
+        start_month += 12
+        start_year -= 1
+    start_date = f"{start_year}-{start_month:02d}-01"
+
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT review_date, count FROM review_log WHERE review_date >= ? ORDER BY review_date",
+        (start_date,)
+    ).fetchall()
+    conn.close()
+    return jsonify([{"date": r["review_date"], "count": r["count"]} for r in rows])
+
+
+# ==================== 统计 API ====================
+
+@app.route("/api/stats", methods=["GET"])
+def get_stats():
+    """获取整体统计数据"""
+    batch_update_overdue()
+    conn = get_db()
+    total = conn.execute("SELECT COUNT(*) FROM knowledge_points").fetchone()[0]
+    mastered = conn.execute(
+        "SELECT COUNT(*) FROM knowledge_points WHERE status = 'mastered'"
+    ).fetchone()[0]
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM knowledge_points WHERE status = 'pending'"
+    ).fetchone()[0]
+    overdue = conn.execute(
+        "SELECT COUNT(*) FROM knowledge_points WHERE status = 'overdue'"
+    ).fetchone()[0]
+
+    today = date.today().isoformat()
+    today_review = conn.execute("""
+        SELECT COUNT(*) FROM knowledge_points
+        WHERE next_review_date <= ? AND status != 'mastered'
+    """, (today,)).fetchone()[0]
+
+    conn.close()
+    return jsonify({
+        "total": total,
+        "mastered": mastered,
+        "pending": pending,
+        "overdue": overdue,
+        "today_review": today_review
+    })
+
+# ==================== 打卡与成就 API ====================
+
+@app.route("/api/streak", methods=["GET"])
+def get_streak():
+    """计算连续打卡天数、最长连续、今日是否已打卡"""
+    conn = get_db()
+    logs = conn.execute(
+        "SELECT review_date FROM review_log ORDER BY review_date DESC"
+    ).fetchall()
+    conn.close()
+
+    today = date.today()
+    dates = [row["review_date"] for row in logs]
+
+    # 今日是否已打卡
+    today_checked = date.today().isoformat() in dates
+
+    # 计算当前连续天数
+    streak = 0
+    check_date = today
+    while check_date.isoformat() in dates:
+        streak += 1
+        check_date = check_date - timedelta(days=1)
+
+    # 计算历史最长连续
+    longest = 0
+    current = 0
+    sorted_dates = sorted(set(dates))
+    prev = None
+    for d in sorted_dates:
+        d_obj = date.fromisoformat(d)
+        if prev is None:
+            current = 1
+        elif (d_obj - prev).days == 1:
+            current += 1
+        else:
+            current = 1
+        longest = max(longest, current)
+        prev = d_obj
+    longest = max(longest, current)  # 最后一段
+
+    # 成就等级
+    badge = ""
+    if streak >= 30:
+        badge = "👑 学霸"
+    elif streak >= 21:
+        badge = "🔥 习惯达人"
+    elif streak >= 14:
+        badge = "🚀 努力上进"
+    elif streak >= 7:
+        badge = "🌟 小有成就"
+    elif streak >= 3:
+        badge = "🌱 初学乍练"
+    else:
+        badge = "💪 加油"
+
+    return jsonify({
+        "streak": streak,
+        "longest": longest,
+        "today_checked": today_checked,
+        "badge": badge,
+        "total_days": len(dates)
+    })
+
+# ==================== 搜索 API ====================
+
+@app.route("/api/search", methods=["GET"])
+def search_points():
+    """按关键词搜索知识点"""
+    q = request.args.get("q", "").strip()
+    if not q:
+        return jsonify([])
+    conn = get_db()
+    points = conn.execute("""
+        SELECT kp.*, c.name as chapter_name, s.name as subject_name, s.color as subject_color
+        FROM knowledge_points kp
+        JOIN chapters c ON kp.chapter_id = c.id
+        JOIN subjects s ON c.subject_id = s.id
+        WHERE kp.name LIKE ?
+        ORDER BY s.name, c.name
+    """, (f"%{q}%",)).fetchall()
+    result = []
+    for p in points:
+        result.append({
+            "id": p["id"],
+            "name": p["name"],
+            "status": p["status"],
+            "subject_name": p["subject_name"],
+            "subject_color": p["subject_color"],
+            "chapter_name": p["chapter_name"]
+        })
+    conn.close()
+    return jsonify(result)
+
+# ==================== 错题本 API ====================
+
+@app.route("/api/points/<int:point_id>/errors", methods=["GET"])
+def get_errors(point_id):
+    """获取某知识点下的错题列表"""
+    conn = get_db()
+    errors = conn.execute(
+        "SELECT * FROM error_notes WHERE point_id = ? ORDER BY created_at DESC",
+        (point_id,)
+    ).fetchall()
+    conn.close()
+    return jsonify([{
+        "id": e["id"], "point_id": e["point_id"],
+        "question": e["question"], "answer": e["answer"],
+        "note": e["note"], "image_data": e["image_data"],
+        "review_count": e["review_count"],
+        "next_review_date": e["next_review_date"],
+        "last_review_date": e["last_review_date"],
+        "created_at": e["created_at"]
+    } for e in errors])
+
+
+@app.route("/api/points/<int:point_id>/errors", methods=["POST"])
+def create_error(point_id):
+    """为知识点添加错题"""
+    data = request.get_json()
+    question = data.get("question", "").strip()
+    if not question:
+        return jsonify({"error": "题目内容不能为空"}), 400
+
+    answer = data.get("answer", "").strip()
+    note = data.get("note", "").strip()
+    image_data = data.get("image_data", "")
+    today = date.today().isoformat()
+
+    conn = get_db()
+    cursor = conn.execute(
+        """INSERT INTO error_notes (point_id, question, answer, note, image_data, next_review_date)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (point_id, question, answer, note, image_data, today)
+    )
+    conn.commit()
+    new_id = cursor.lastrowid
+    conn.close()
+    return jsonify({"id": new_id, "msg": "错题已添加"}), 201
+
+
+@app.route("/api/errors/<int:error_id>", methods=["PUT"])
+def update_error(error_id):
+    """更新错题"""
+    data = request.get_json()
+    conn = get_db()
+    for field in ["question", "answer", "note"]:
+        if field in data and data[field].strip():
+            conn.execute(f"UPDATE error_notes SET {field} = ? WHERE id = ?",
+                         (data[field].strip(), error_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已更新"})
+
+
+@app.route("/api/errors/<int:error_id>", methods=["DELETE"])
+def delete_error(error_id):
+    """删除错题"""
+    conn = get_db()
+    conn.execute("DELETE FROM error_notes WHERE id = ?", (error_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已删除"})
+
+
+@app.route("/api/errors/today", methods=["GET"])
+def get_today_errors():
+    """获取今日需要复习的错题"""
+    today = date.today().isoformat()
+    conn = get_db()
+    errors = conn.execute("""
+        SELECT en.*, kp.name as point_name, c.name as chapter_name,
+               s.name as subject_name, s.color as subject_color
+        FROM error_notes en
+        JOIN knowledge_points kp ON en.point_id = kp.id
+        JOIN chapters c ON kp.chapter_id = c.id
+        JOIN subjects s ON c.subject_id = s.id
+        WHERE en.next_review_date <= ?
+        ORDER BY en.next_review_date, s.name
+    """, (today,)).fetchall()
+    conn.close()
+    return jsonify([{
+        "id": e["id"], "point_id": e["point_id"],
+        "question": e["question"], "answer": e["answer"],
+        "note": e["note"], "image_data": e["image_data"],
+        "review_count": e["review_count"],
+        "next_review_date": e["next_review_date"],
+        "last_review_date": e["last_review_date"],
+        "point_name": e["point_name"],
+        "chapter_name": e["chapter_name"],
+        "subject_name": e["subject_name"],
+        "subject_color": e["subject_color"],
+        "created_at": e["created_at"]
+    } for e in errors])
+
+
+ERROR_INTERVALS = [0, 1, 3, 7, 14, 30]  # 错题复习间隔
+
+@app.route("/api/errors/<int:error_id>/review", methods=["POST"])
+def mark_error_reviewed(error_id):
+    """标记错题已复习，递进复习间隔"""
+    conn = get_db()
+    err = conn.execute("SELECT * FROM error_notes WHERE id = ?", (error_id,)).fetchone()
+    if not err:
+        conn.close()
+        return jsonify({"error": "错题不存在"}), 404
+
+    new_count = err["review_count"] + 1
+    today = date.today()
+
+    if new_count >= len(ERROR_INTERVALS):
+        next_date = (today + timedelta(days=30)).isoformat()  # 掌握后 30 天再看一次
+    else:
+        next_date = (today + timedelta(days=ERROR_INTERVALS[new_count])).isoformat()
+
+    conn.execute("""
+        UPDATE error_notes
+        SET review_count = ?, next_review_date = ?, last_review_date = ?
+        WHERE id = ?
+    """, (new_count, next_date, today.isoformat(), error_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "错题复习完成", "next_review_date": next_date})
+
+
+@app.route("/api/errors/today/count", methods=["GET"])
+def get_today_error_count():
+    """今日待复习错题数"""
+    today = date.today().isoformat()
+    conn = get_db()
+    count = conn.execute(
+        "SELECT COUNT(*) FROM error_notes WHERE next_review_date <= ?",
+        (today,)
+    ).fetchone()[0]
+    conn.close()
+    return jsonify({"count": count})
+
+
+# ==================== 知识点关联 API ====================
+
+@app.route("/api/points/<int:point_id>/links", methods=["GET"])
+def get_kp_links(point_id):
+    """获取某知识点的所有关联（双向）"""
+    conn = get_db()
+    # 我关联的 + 关联我的
+    outgoing = conn.execute("""
+        SELECT kl.*, kp.name as target_name, c.name as chapter_name,
+               s.name as subject_name, s.color as subject_color
+        FROM kp_links kl
+        JOIN knowledge_points kp ON kl.target_id = kp.id
+        JOIN chapters c ON kp.chapter_id = c.id
+        JOIN subjects s ON c.subject_id = s.id
+        WHERE kl.source_id = ?
+    """, (point_id,)).fetchall()
+
+    incoming = conn.execute("""
+        SELECT kl.*, kp.name as target_name, c.name as chapter_name,
+               s.name as subject_name, s.color as subject_color
+        FROM kp_links kl
+        JOIN knowledge_points kp ON kl.source_id = kp.id
+        JOIN chapters c ON kp.chapter_id = c.id
+        JOIN subjects s ON c.subject_id = s.id
+        WHERE kl.target_id = ?
+    """, (point_id,)).fetchall()
+    conn.close()
+
+    result = []
+    for r in outgoing:
+        result.append({
+            "id": r["id"], "direction": "out",
+            "other_id": r["target_id"], "other_name": r["target_name"],
+            "chapter_name": r["chapter_name"], "subject_name": r["subject_name"],
+            "subject_color": r["subject_color"],
+            "relation_type": r["relation_type"], "note": r["note"]
+        })
+    for r in incoming:
+        result.append({
+            "id": r["id"], "direction": "in",
+            "other_id": r["source_id"], "other_name": r["target_name"],
+            "chapter_name": r["chapter_name"], "subject_name": r["subject_name"],
+            "subject_color": r["subject_color"],
+            "relation_type": r["relation_type"], "note": r["note"]
+        })
+    return jsonify(result)
+
+
+@app.route("/api/points/<int:point_id>/links", methods=["POST"])
+def create_kp_link(point_id):
+    """添加知识点关联"""
+    data = request.get_json()
+    target_id = data.get("target_id")
+    relation_type = data.get("relation_type", "related")
+    note = data.get("note", "").strip()
+
+    if not target_id or target_id == point_id:
+        return jsonify({"error": "无效的关联目标"}), 400
+
+    conn = get_db()
+    try:
+        conn.execute(
+            "INSERT INTO kp_links (source_id, target_id, relation_type, note) VALUES (?, ?, ?, ?)",
+            (point_id, target_id, relation_type, note)
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({"error": "关联已存在"}), 409
+    conn.close()
+    return jsonify({"msg": "关联已添加"}), 201
+
+
+@app.route("/api/links/<int:link_id>", methods=["DELETE"])
+def delete_kp_link(link_id):
+    """删除知识点关联"""
+    conn = get_db()
+    conn.execute("DELETE FROM kp_links WHERE id = ?", (link_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "已删除"})
+
+
+# ==================== AI 配置 API ====================
+
+def get_ai_config():
+    """从数据库读取 AI 配置"""
+    conn = get_db()
+    rows = conn.execute("SELECT key, value FROM ai_config").fetchall()
+    conn.close()
+    return {r["key"]: r["value"] for r in rows}
+
+def call_ai_api(messages, max_tokens=2000, use_vision=False):
+    """调用 OpenAI 兼容的 Chat Completions API。
+     use_vision=True 时使用视觉模型（可独立配置 API 地址和密钥），否则使用文本模型。"""
+    config = get_ai_config()
+    if use_vision and config.get("vision_model", "").strip():
+        model = config["vision_model"].strip()
+        api_base = config.get("vision_api_base", "").strip() or config.get("api_base", "https://api.openai.com/v1")
+        api_key = config.get("vision_api_key", "").strip() or config.get("api_key", "")
+    else:
+        model = config.get("model", "gpt-4o")
+        api_base = config.get("api_base", "https://api.openai.com/v1")
+        api_key = config.get("api_key", "")
+    api_base = api_base.rstrip("/")
+
+    if not api_key:
+        raise ValueError("请先配置 API Key")
+
+    url = f"{api_base}/chat/completions"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": 0.7
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}"
+    }
+
+    resp = requests.post(url, json=payload, headers=headers, timeout=90)
+    if not resp.ok:
+        raise Exception(f"AI API 错误 {resp.status_code}: {resp.text[:300]}")
+    data = resp.json()
+    return data["choices"][0]["message"]["content"]
+
+
+@app.route("/api/ai/config", methods=["GET"])
+def get_ai_config_api():
+    """获取 AI 配置（隐藏 API Key 完整内容）"""
+    config = get_ai_config()
+    key = config.get("api_key", "")
+    config["api_key_masked"] = key[:8] + "****" + key[-4:] if len(key) > 12 else ("***" if key else "")
+    return jsonify(config)
+
+
+@app.route("/api/ai/config", methods=["POST"])
+def save_ai_config():
+    """保存 AI 配置"""
+    data = request.get_json()
+    conn = get_db()
+    for field in ["api_base", "api_key", "model", "vision_model", "vision_api_base", "vision_api_key"]:
+        if field in data:
+            conn.execute(
+                "INSERT OR REPLACE INTO ai_config (key, value) VALUES (?, ?)",
+                (field, data[field].strip())
+            )
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "配置已保存"})
+
+# ==================== AI 分析 API ====================
+
+AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系构建师。请分析以下内容，提取其中的知识点并组织成体系。
+
+请严格按照以下JSON格式返回，不要包含其他内容：
+
+{
+  "subject": "学科名称",
+  "chapters": [
+    {
+      "name": "章节/模块名称",
+      "knowledge_points": [
+        {
+          "name": "知识点名称",
+          "note": "1-2句话简短说明",
+          "children": [
+            {"name": "子知识点", "note": "简短说明"}
+          ]
+        }
+      ]
+    }
+  ]
+}
+
+归类原则（重要）：
+1. 把知识点放到它"首次出现"或"核心定义"所在的章节，而非每次被引用的地方
+2. 通用概念（如"解集"属于方程与不等式总论）不要挂在某个具体题型下
+3. 如果内容涉及多个相关学科，分学科返回
+4. 知识点层级最多3层（知识点→子知识点→题型/考点）
+5. 每个知识点附带1-2句简短说明，帮助理解
+6. 只返回JSON，不要有其他文字"""
+
+
+def build_knowledge_context():
+    """构建现有知识库的文本摘要，供 AI 参考"""
+    conn = get_db()
+    subjects = conn.execute("SELECT id, name FROM subjects").fetchall()
+    if not subjects:
+        conn.close()
+        return ""
+
+    lines = ["【当前知识库已有内容——请在此基础上补充，不要重复已有知识点】"]
+    for s in subjects:
+        lines.append(f"\n学科：{s['name']}")
+        chapters = conn.execute(
+            "SELECT id, name FROM chapters WHERE subject_id = ? ORDER BY id", (s["id"],)
+        ).fetchall()
+        for ch in chapters:
+            kps = conn.execute(
+                "SELECT name FROM knowledge_points WHERE chapter_id = ? AND parent_id IS NULL ORDER BY id",
+                (ch["id"],)
+            ).fetchall()
+            kp_names = [kp["name"] for kp in kps]
+            lines.append(f"  📁 {ch['name']}: {', '.join(kp_names)}" if kp_names else f"  📁 {ch['name']}: (空)")
+    conn.close()
+    return "\n".join(lines)
+
+
+@app.route("/api/ai/analyze", methods=["POST"])
+def ai_analyze():
+    """AI 分析图片或文本，返回知识点结构"""
+    data = request.get_json()
+    analyze_type = data.get("type", "text")  # "image" or "text"
+    content = data.get("content", "").strip()
+    mime_type = data.get("mime_type", "image/jpeg")
+    with_context = data.get("context", False)  # 是否包含现有知识库上下文
+
+    if not content:
+        return jsonify({"error": "内容不能为空"}), 400
+
+    # 构建系统提示（可包含现有知识库上下文）
+    system_prompt = AI_ANALYZE_PROMPT
+    if with_context:
+        ctx = build_knowledge_context()
+        if ctx:
+            system_prompt = AI_ANALYZE_PROMPT + "\n\n" + ctx + "\n\n请确保新增的知识点不与上述已有内容重复，只返回新增或补充的部分。"
+
+    try:
+        if analyze_type == "image":
+            messages = [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": system_prompt},
+                    {"type": "image_url", "image_url": {
+                        "url": f"data:{mime_type};base64,{content}"
+                    }}
+                ]
+            }]
+        else:
+            messages = [{
+                "role": "user",
+                "content": system_prompt + "\n\n请分析以下内容：\n" + content
+            }]
+
+        result_text = call_ai_api(messages, max_tokens=3000, use_vision=(analyze_type == "image"))
+
+        # 尝试从返回文本中提取 JSON
+        json_start = result_text.find("{")
+        json_end = result_text.rfind("}") + 1
+        if json_start == -1:
+            return jsonify({"error": "AI 返回格式异常，请重试", "raw": result_text[:500]}), 500
+
+        parsed = json.loads(result_text[json_start:json_end])
+        return jsonify({"success": True, "result": parsed})
+
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": f"AI 服务调用失败：{str(e)}"}), 500
+
+
+# ==================== AI 推荐 API ====================
+
+@app.route("/api/ai/recommend", methods=["POST"])
+def ai_recommend():
+    """基于当前知识库，AI 推荐下一步学习内容"""
+    conn = get_db()
+
+    # 收集当前知识库概况
+    subjects = conn.execute("SELECT id, name FROM subjects").fetchall()
+    if not subjects:
+        conn.close()
+        return jsonify({"error": "知识库为空，请先添加一些学科"}), 400
+
+    summary_parts = []
+    for s in subjects:
+        chapters = conn.execute(
+            "SELECT id, name FROM chapters WHERE subject_id = ?", (s["id"],)
+        ).fetchall()
+        ch_names = [c["name"] for c in chapters]
+
+        total_kps = conn.execute("""
+            SELECT COUNT(*) FROM knowledge_points kp
+            JOIN chapters c ON kp.chapter_id = c.id
+            WHERE c.subject_id = ?
+        """, (s["id"],)).fetchone()[0]
+        mastered = conn.execute("""
+            SELECT COUNT(*) FROM knowledge_points kp
+            JOIN chapters c ON kp.chapter_id = c.id
+            WHERE c.subject_id = ? AND kp.status = 'mastered'
+        """, (s["id"],)).fetchone()[0]
+
+        summary_parts.append(
+            f"学科「{s['name']}」：{len(ch_names)}个章节（{', '.join(ch_names)}），"
+            f"共{total_kps}个知识点，已掌握{mastered}个"
+        )
+    conn.close()
+
+    summary = "\n".join(summary_parts)
+
+    prompt = f"""你是一位学习规划专家。以下是学生当前的知识库概况：
+
+{summary}
+
+请根据艾宾浩斯遗忘曲线原理和知识体系构建方法，推荐3-5个下一步应该学习或强化的知识点。
+考虑：知识点的前置依赖关系、薄弱环节、以及知识体系的完整性。
+
+请严格按以下JSON格式返回：
+
+{{
+  "suggestions": [
+    {{
+      "subject": "学科名称",
+      "chapter": "所属章节（如果是新章节请标注'[新]'）",
+      "name": "推荐知识点名称",
+      "reason": "推荐理由（1-2句话）",
+      "priority": "高/中/低"
+    }}
+  ]
+}}
+
+只返回JSON，不要有其他内容。"""
+
+    try:
+        result_text = call_ai_api(
+            [{"role": "user", "content": prompt}],
+            max_tokens=1500
+        )
+        json_start = result_text.find("{")
+        json_end = result_text.rfind("}") + 1
+        if json_start == -1:
+            return jsonify({"error": "AI 返回格式异常", "raw": result_text[:300]}), 500
+        parsed = json.loads(result_text[json_start:json_end])
+        return jsonify({"success": True, "result": parsed})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": f"AI 服务调用失败：{str(e)}"}), 500
+
+
+# ==================== AI 批量添加知识点 API ====================
+
+@app.route("/api/ai/import", methods=["POST"])
+def ai_import():
+    """将 AI 生成的知识点批量导入数据库"""
+    data = request.get_json()
+    result = data.get("result", {})
+    subject_name = result.get("subject", "").strip()
+    chapters = result.get("chapters", [])
+
+    if not subject_name or not chapters:
+        return jsonify({"error": "数据不完整"}), 400
+
+    conn = get_db()
+    imported = {"subject_id": None, "chapters": 0, "points": 0, "skipped": 0}
+
+    # 查找或创建学科
+    subj = conn.execute("SELECT id FROM subjects WHERE name = ?", (subject_name,)).fetchone()
+    if subj:
+        subject_id = subj["id"]
+    else:
+        cursor = conn.execute("INSERT INTO subjects (name, color) VALUES (?, ?)",
+                              (subject_name, "#4A6741"))
+        subject_id = cursor.lastrowid
+    imported["subject_id"] = subject_id
+
+    today = date.today().isoformat()
+
+    def insert_kps(chapter_id, kp_list, parent_id=None):
+        count = 0
+        skipped = 0
+        for kp in kp_list:
+            kp_name = kp.get("name", "").strip()
+            if not kp_name:
+                continue
+            kp_note = kp.get("note", "").strip()
+            # 去重：检查同章节同父级下是否已有同名知识点
+            existing = conn.execute(
+                """SELECT id FROM knowledge_points
+                   WHERE chapter_id = ? AND parent_id IS NOT DISTINCT FROM ? AND name = ?""",
+                (chapter_id, parent_id, kp_name)
+            ).fetchone()
+            if existing:
+                kp_id = existing["id"]
+                skipped += 1
+            else:
+                cursor = conn.execute(
+                    """INSERT INTO knowledge_points (chapter_id, parent_id, name, note, status, review_stage, next_review_date)
+                       VALUES (?, ?, ?, ?, 'pending', 0, ?)""",
+                    (chapter_id, parent_id, kp_name, kp_note, today)
+                )
+                kp_id = cursor.lastrowid
+                count += 1
+            children = kp.get("children", [])
+            if children:
+                c_added, c_skipped = insert_kps(chapter_id, children, kp_id)
+                count += c_added
+                skipped += c_skipped
+        return count, skipped
+
+    for ch in chapters:
+        ch_name = ch.get("name", "").strip()
+        if not ch_name:
+            continue
+        # 查找或创建章节
+        existing = conn.execute(
+            "SELECT id FROM chapters WHERE subject_id = ? AND name = ?",
+            (subject_id, ch_name)
+        ).fetchone()
+        if existing:
+            chapter_id = existing["id"]
+        else:
+            cursor = conn.execute(
+                "INSERT INTO chapters (subject_id, name) VALUES (?, ?)",
+                (subject_id, ch_name)
+            )
+            chapter_id = cursor.lastrowid
+        imported["chapters"] += 1
+
+        kps = ch.get("knowledge_points", [])
+        added, skipped = insert_kps(chapter_id, kps)
+        imported["points"] += added
+        imported["skipped"] += skipped
+
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "imported": imported})
+
+
+# ==================== 启动时自动初始化数据库 ====================
+if not os.path.exists(DB_PATH):
+    init_db()
+    print("[OK] 数据库已初始化")
+else:
+    init_db()  # 确保表结构最新
+    print("[OK] 数据库已就绪")
+
+# ==================== 启动入口 ====================
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5050))
+    print(f">> 访问 http://127.0.0.1:{port} 开始使用")
+    app.run(host='0.0.0.0', port=port)

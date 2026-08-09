@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RecallRoot</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        canvas: '#FAFAF8',
+                        ink: '#1D1D1F',
+                        pine: '#3D6B4F',
+                        stone: '#F2F1ED',
+                        mist: '#86868B',
+                        fog: '#E5E2DD',
+                        signal: '#D94E3C',
+                        amber: '#E8B34B',
+                        lamplight: '#E8B34B',
+                        cinnabar: '#D94E3C',
+                        graphite: '#86868B',
+                    },
+                    fontFamily: {
+                        sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Display"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        /* ========== 基础 ========== */
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: #FAFAF8;
+            color: #1D1D1F;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            overflow-x: hidden;
+        }
+
+        /* ========== 磨砂导航 ========== */
+        .navbar {
+            position: sticky;
+            top: 0;
+            z-index: 10;
+            height: 52px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 24px;
+            background: rgba(250,250,248,0.72);
+            backdrop-filter: saturate(180%) blur(20px);
+            -webkit-backdrop-filter: saturate(180%) blur(20px);
+            border-bottom: 0.5px solid rgba(0,0,0,0.08);
+        }
+        .nav-brand {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 15px;
+            font-weight: 590;
+            color: #1D1D1F;
+            letter-spacing: -0.01em;
+            user-select: none;
+        }
+        .nav-tabs {
+            display: flex;
+            gap: 2px;
+            background: #F2F1ED;
+            border-radius: 10px;
+            padding: 3px;
+            position: relative;
+        }
+        .tab-slider {
+            position: absolute;
+            top: 3px;
+            height: calc(100% - 6px);
+            background: #fff;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.04);
+            transition: left 0.35s cubic-bezier(0.34, 1.56, 0.64, 1),
+                        width 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+            z-index: 0;
+            pointer-events: none;
+        }
+        .nav-tab {
+            padding: 6px 14px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            color: #86868B;
+            cursor: pointer;
+            border: none;
+            background: transparent;
+            white-space: nowrap;
+            letter-spacing: -0.01em;
+            position: relative;
+            z-index: 1;
+            transition: color 0.2s ease;
+        }
+        .nav-tab.active {
+            color: #1D1D1F;
+            background: transparent !important;
+            box-shadow: none !important;
+        }
+        .nav-tab .badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            font-size: 10px;
+            font-weight: 600;
+            margin-left: 4px;
+            padding: 0 5px;
+        }
+        .badge-due { background: #D94E3C; color: #fff; }
+        .badge-error { background: #E8B34B; color: #fff; }
+
+        /* ========== 主布局 ========== */
+        .main-content {
+            max-width: 960px;
+            margin: 0 auto;
+            padding: 12px 24px 80px;
+            min-height: calc(100vh - 52px);
+            position: relative;
+        }
+
+        /* ========== 面板容器：opacity 过渡，无截断感 ========== */
+        .tab-panel {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+            transition: opacity 0.25s cubic-bezier(0.25, 0.1, 0.25, 1),
+                        visibility 0s 0.25s;
+        }
+        .tab-panel.active {
+            position: relative;
+            opacity: 1;
+            visibility: visible;
+            pointer-events: auto;
+            transition: opacity 0.25s cubic-bezier(0.25, 0.1, 0.25, 1),
+                        visibility 0s 0s;
+        }
+
+        /* ========== 知识库面板 ========== */
+        .knowledge-layout {
+            display: flex;
+            gap: 24px;
+            margin-top: 24px;
+        }
+        .subject-sidebar {
+            width: 200px;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            max-height: 500px;
+        }
+        .subject-list-scroll {
+            flex: 1;
+            overflow-y: auto;
+            min-height: 0;
+        }
+        .subject-sidebar h3 {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #86868B;
+            margin: 0 0 12px 0;
+        }
+        .subject-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 500;
+            color: #86868B;
+            transition: all 0.15s ease;
+            margin-bottom: 2px;
+        }
+        .subject-item:hover { background: #F2F1ED; color: #1D1D1F; }
+        .subject-item.selected {
+            background: #F2F1ED;
+            color: #1D1D1F;
+            font-weight: 590;
+        }
+        .subject-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .chapter-list {
+            overflow: hidden;
+            max-height: 0;
+            transition: max-height 0.65s cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+        .chapter-list.expanded {
+            max-height: 600px;
+        }
+        .subject-add-btn {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 12px;
+            border-radius: 10px;
+            cursor: pointer;
+            font-size: 12px;
+            color: #3D6B4F;
+            font-weight: 500;
+            border: none;
+            background: transparent;
+            transition: background 0.15s;
+            width: 100%;
+            margin-top: 4px;
+        }
+        .subject-add-btn:hover { background: rgba(61,107,79,0.06); }
+
+        .tree-container {
+            flex: 1;
+            background: #fff;
+            border-radius: 20px;
+            border: 0.5px solid rgba(0,0,0,0.06);
+            position: relative;
+            overflow: hidden;
+            height: 500px;
+        }
+        #mindmap-svg {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            transition: opacity 0.65s ease;
+        }
+        .tree-placeholder {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #86868B;
+            font-size: 14px;
+            gap: 16px;
+            transition: opacity 0.65s ease;
+            pointer-events: none;
+        }
+        .tree-placeholder svg { opacity: 0.3; }
+
+        /* 思维导图控件 */
+        .tree-controls {
+            position: absolute;
+            bottom: 12px;
+            right: 12px;
+            display: flex;
+            gap: 4px;
+            background: rgba(255,255,255,0.85);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            padding: 4px;
+            border-radius: 12px;
+            border: 0.5px solid rgba(0,0,0,0.06);
+        }
+        .tree-controls button {
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            border: none;
+            background: transparent;
+            color: #86868B;
+            cursor: pointer;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.15s;
+        }
+        .tree-controls button:hover { background: #F2F1ED; color: #1D1D1F; }
+
+        /* 节点浮窗 */
+        .node-popup {
+            position: absolute;
+            background: rgba(255,255,255,0.95);
+            backdrop-filter: saturate(180%) blur(20px);
+            -webkit-backdrop-filter: saturate(180%) blur(20px);
+            border-radius: 16px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.08), 0 2px 8px rgba(0,0,0,0.04);
+            border: 0.5px solid rgba(0,0,0,0.06);
+            padding: 16px;
+            min-width: 200px;
+            z-index: 20;
+            animation: popup-in 0.2s cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+        @keyframes popup-in {
+            from { opacity: 0; transform: translateY(4px) scale(0.96); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .node-popup-title {
+            font-size: 14px;
+            font-weight: 590;
+            margin: 0 0 4px 0;
+            color: #1D1D1F;
+        }
+        .node-popup-meta {
+            font-size: 11px;
+            color: #86868B;
+            margin: 0 0 12px 0;
+        }
+        .node-popup-actions {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .node-popup-actions button {
+            padding: 5px 10px;
+            border-radius: 8px;
+            font-size: 11px;
+            font-weight: 500;
+            border: 0.5px solid rgba(0,0,0,0.08);
+            background: #fff;
+            color: #1D1D1F;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .node-popup-actions button:hover { background: #F2F1ED; }
+        .node-popup-actions button.review-btn { background: #3D6B4F; color: #fff; border-color: #3D6B4F; }
+
+        /* ========== 复习面板 ========== */
+        .review-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin: 24px 0 16px;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .review-modes {
+            display: flex;
+            gap: 2px;
+            background: #F2F1ED;
+            border-radius: 10px;
+            padding: 3px;
+            position: relative;
+        }
+        .review-modes .tab-slider {
+            position: absolute;
+            top: 3px;
+            height: calc(100% - 6px);
+            background: #fff;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.04);
+            transition: left 0.35s cubic-bezier(0.34, 1.56, 0.64, 1),
+                        width 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+            z-index: 0;
+            pointer-events: none;
+        }
+        .review-modes button {
+            padding: 6px 14px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            border: none;
+            cursor: pointer;
+            color: #86868B;
+            background: transparent;
+            position: relative;
+            z-index: 1;
+            transition: color 0.2s ease;
+        }
+        .review-modes button.active {
+            color: #1D1D1F;
+            background: transparent;
+            box-shadow: none;
+        }
+        .review-filters {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        /* —— 学科筛选下拉 —— */
+        .subject-filter-wrap {
+            position: relative;
+        }
+        .subject-filter-trigger {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 14px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 500;
+            border: 0.5px solid rgba(0,0,0,0.08);
+            background: #fff;
+            color: #1D1D1F;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .subject-filter-trigger:hover {
+            background: #F5F3EF;
+            border-color: rgba(0,0,0,0.12);
+        }
+        .filter-chevron {
+            transition: transform 0.25s ease;
+            color: #86868B;
+            flex-shrink: 0;
+        }
+        .subject-filter-wrap.open .filter-chevron {
+            transform: rotate(180deg);
+        }
+        .subject-filter-dropdown {
+            position: absolute;
+            top: calc(100% + 6px);
+            left: 0;
+            min-width: 190px;
+            background: rgba(255,255,255,0.96);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-radius: 14px;
+            box-shadow: 0 4px 24px rgba(0,0,0,0.08), 0 1px 3px rgba(0,0,0,0.04);
+            border: 0.5px solid rgba(0,0,0,0.06);
+            padding: 6px;
+            z-index: 50;
+            opacity: 0;
+            transform: translateY(-4px) scale(0.96);
+            transition: opacity 0.2s cubic-bezier(0.25,0.1,0.25,1), transform 0.2s cubic-bezier(0.25,0.1,0.25,1);
+            pointer-events: none;
+        }
+        .subject-filter-dropdown.show {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            pointer-events: auto;
+        }
+        .filter-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            cursor: pointer;
+            font-size: 13px;
+            color: #1D1D1F;
+            transition: background 0.15s;
+            border: none;
+            background: none;
+            width: 100%;
+            text-align: left;
+            font-family: inherit;
+        }
+        .filter-option:hover {
+            background: #F5F3EF;
+        }
+        .filter-option.active {
+            background: #F2F0EA;
+            font-weight: 500;
+        }
+        .filter-option .filter-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .filter-option .filter-count {
+            margin-left: auto;
+            font-size: 11px;
+            color: #86868B;
+        }
+        .filter-divider {
+            height: 1px;
+            background: rgba(0,0,0,0.05);
+            margin: 4px 6px;
+        }
+        .btn-accent {
+            padding: 7px 16px;
+            border-radius: 10px;
+            font-size: 12px;
+            font-weight: 500;
+            border: none;
+            cursor: pointer;
+            background: #3D6B4F;
+            color: #fff;
+            transition: opacity 0.15s;
+            min-width: 118px;
+            text-align: center;
+            white-space: nowrap;
+        }
+        .btn-accent:hover { opacity: 0.88; }
+        .btn-accent:disabled { opacity: 0.4; cursor: default; }
+
+        /* 进度条 */
+        .progress-bar-wrap { margin-bottom: 16px; }
+        .progress-bar-label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 11px;
+            color: #86868B;
+            margin-bottom: 6px;
+        }
+        .progress-bar-track {
+            height: 4px;
+            background: #F2F1ED;
+            border-radius: 2px;
+            overflow: hidden;
+        }
+        .progress-bar-fill {
+            height: 100%;
+            background: #3D6B4F;
+            border-radius: 2px;
+            transition: width 0.5s cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+
+        /* 复习列表 */
+        .review-card {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 14px 16px;
+            background: #fff;
+            border-radius: 14px;
+            border: 0.5px solid rgba(0,0,0,0.06);
+            margin-bottom: 8px;
+            transition: all 0.15s ease;
+        }
+        .review-card:hover { box-shadow: 0 2px 12px rgba(0,0,0,0.04); }
+        .review-card input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            border-radius: 6px;
+            accent-color: #3D6B4F;
+            flex-shrink: 0;
+        }
+        .review-card-info { flex: 1; min-width: 0; }
+        .review-card-name { font-size: 14px; font-weight: 500; }
+        .review-card-meta { font-size: 11px; color: #86868B; margin-top: 2px; }
+        .review-card-actions { display: flex; gap: 6px; flex-shrink: 0; }
+        .review-card-actions button {
+            padding: 5px 12px;
+            border-radius: 8px;
+            font-size: 11px;
+            font-weight: 500;
+            border: 0.5px solid rgba(0,0,0,0.08);
+            cursor: pointer;
+            background: #fff;
+            color: #1D1D1F;
+            transition: all 0.15s;
+        }
+        .review-card-actions button:hover { background: #F2F1ED; }
+        .review-card-actions button.done-btn { background: #3D6B4F; color: #fff; border-color: #3D6B4F; }
+
+        /* 复习列表项（新版） */
+        .review-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 14px 16px;
+            background: #fff;
+            border-radius: 12px;
+            border: 0.5px solid rgba(0,0,0,0.05);
+            margin-bottom: 6px;
+            transition: background 0.15s ease, box-shadow 0.15s ease;
+        }
+        .review-item:hover { box-shadow: 0 1px 6px rgba(0,0,0,0.04); }
+        .review-done-btn {
+            padding: 6px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            border: 1px solid #3D6B4F;
+            background: transparent;
+            color: #3D6B4F;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: all 0.15s ease;
+            font-family: inherit;
+        }
+        .review-done-btn:hover {
+            background: #3D6B4F;
+            color: #fff;
+        }
+
+        .empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 40px 20px;
+            color: #86868B;
+        }
+        .empty-state svg { opacity: 0.3; margin-bottom: 16px; flex-shrink: 0; }
+        .empty-state p { font-size: 14px; margin: 0; }
+        .empty-state .sub { font-size: 12px; margin-top: 4px; opacity: 0.6; }
+
+        /* ========== 闪卡 ========== */
+        .fc-scene { perspective: 800px; }
+        .fc-card {
+            width: 360px;
+            min-height: 210px;
+            position: relative;
+            transform-style: preserve-3d;
+            transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+            cursor: pointer;
+        }
+        .fc-card.flipped { transform: rotateY(180deg); }
+        .fc-face {
+            position: absolute;
+            inset: 0;
+            backface-visibility: hidden;
+            border-radius: 20px;
+            padding: 32px 28px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            border: 0.5px solid rgba(0,0,0,0.06);
+            background: #fff;
+        }
+        .fc-back { transform: rotateY(180deg); }
+        .fc-subject { font-size: 11px; color: #86868B; margin-bottom: 4px; }
+        .fc-name { font-size: 22px; font-weight: 590; color: #1D1D1F; text-align: center; }
+        .fc-hint { font-size: 11px; color: #86868B; margin-top: 8px; opacity: 0.6; }
+        .fc-note { font-size: 14px; color: #86868B; line-height: 1.6; text-align: center; }
+        .fc-meta { margin-top: 12px; display: flex; align-items: center; gap: 8px; font-size: 11px; color: #86868B; }
+        .fc-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            justify-content: center;
+            margin-top: 20px;
+        }
+        .fc-btn {
+            padding: 10px 18px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 500;
+            border: 0.5px solid rgba(0,0,0,0.08);
+            cursor: pointer;
+            background: #fff;
+            color: #1D1D1F;
+            transition: all 0.15s;
+            text-align: center;
+            line-height: 1.4;
+        }
+        .fc-btn:hover { background: #F2F1ED; }
+        .fc-btn.forgot { color: #D94E3C; }
+        .fc-btn.hard { color: #E8B34B; }
+        .fc-btn.easy { color: #3D6B4F; }
+        .fc-btn.mastered { background: #3D6B4F; color: #fff; border-color: #3D6B4F; }
+        .fc-done {
+            text-align: center;
+            padding: 40px 20px;
+        }
+        .fc-done p { font-size: 18px; font-weight: 590; margin: 8px 0; }
+
+        /* ========== AI 内联区域 ========== */
+        #ai-inline-section { overflow: hidden; }
+        .ai-inline-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 20px;
+            border-bottom: 0.5px solid rgba(0,0,0,0.06);
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .ai-inline-tabs {
+            display: flex;
+            gap: 2px;
+            background: #F2F1ED;
+            border-radius: 10px;
+            padding: 3px;
+        }
+        .ai-inline-tabs button {
+            padding: 6px 14px;
+            border-radius: 8px;
+            font-size: 11px;
+            font-weight: 500;
+            border: none;
+            background: transparent;
+            color: #86868B;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .ai-inline-tabs button.active {
+            background: #fff;
+            color: #1D1D1F;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        }
+        .ai-inline-body { padding: 16px 20px; }
+        .ai-inline-body .ai-sub-panel { display: none; }
+        .ai-inline-body .ai-sub-panel.active { display: block; }
+
+        /* 上传区 */
+        .upload-zone {
+            width: 100%;
+            height: 100px;
+            border: 1.5px dashed rgba(0,0,0,0.12);
+            border-radius: 14px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            color: #86868B;
+            font-size: 12px;
+            transition: all 0.15s;
+            gap: 4px;
+        }
+        .upload-zone:hover { border-color: #3D6B4F; background: rgba(61,107,79,0.03); }
+
+        /* 输入框 */
+        .input {
+            width: 100%;
+            border: 0.5px solid rgba(0,0,0,0.1);
+            border-radius: 10px;
+            padding: 10px 14px;
+            font-size: 13px;
+            background: #fff;
+            outline: none;
+            transition: border-color 0.15s, box-shadow 0.15s;
+            font-family: inherit;
+        }
+        .input:focus { border-color: #3D6B4F; box-shadow: 0 0 0 3px rgba(61,107,79,0.08); }
+        textarea.input { resize: vertical; }
+
+        .input-label {
+            font-size: 11px;
+            font-weight: 500;
+            color: #86868B;
+            display: block;
+            margin-bottom: 4px;
+        }
+
+        /* 按钮 */
+        .btn {
+            padding: 8px 16px;
+            border-radius: 10px;
+            font-size: 12px;
+            font-weight: 500;
+            border: none;
+            cursor: pointer;
+            transition: all 0.15s;
+            font-family: inherit;
+        }
+        .btn-primary { background: #1D1D1F; color: #fff; }
+        .btn-primary:hover { opacity: 0.88; }
+        .btn-ghost { background: transparent; color: #1D1D1F; }
+        .btn-ghost:hover { background: #F2F1ED; }
+        .btn-small { padding: 5px 10px; font-size: 11px; }
+
+        /* Toast */
+        .toast {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #1D1D1F;
+            color: #fff;
+            padding: 10px 22px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 500;
+            z-index: 30;
+            transition: opacity 0.3s;
+            opacity: 0;
+            pointer-events: none;
+        }
+        .toast.show { opacity: 1; }
+
+        /* 弹窗 */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.3);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            z-index: 25;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            animation: fade-in 0.2s;
+        }
+        @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+        .modal-card {
+            background: #fff;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.15);
+            padding: 24px;
+            width: 90%;
+            max-width: 420px;
+            max-height: 80vh;
+            overflow-y: auto;
+            animation: modal-in 0.25s cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+        @keyframes modal-in {
+            from { opacity: 0; transform: translateY(16px) scale(0.96); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .modal-card h3 { font-size: 16px; font-weight: 590; margin: 0 0 16px 0; }
+
+        /* 搜索 */
+        .search-wrap {
+            position: relative;
+            margin-bottom: 16px;
+        }
+        .search-wrap input {
+            padding-left: 34px;
+        }
+        .search-wrap svg {
+            position: absolute;
+            left: 12px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #86868B;
+            pointer-events: none;
+        }
+        .search-results {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            background: #fff;
+            border-radius: 14px;
+            box-shadow: 0 8px 30px rgba(0,0,0,0.1);
+            border: 0.5px solid rgba(0,0,0,0.06);
+            max-height: 240px;
+            overflow-y: auto;
+            z-index: 10;
+            margin-top: 4px;
+        }
+
+        /* ========== AI 结果预览 ========== */
+        .ai-result-preview {
+            border-top: 0.5px solid rgba(0,0,0,0.06);
+            padding: 16px 20px;
+            background: rgba(61,107,79,0.02);
+        }
+        .ai-result-preview .kp-item {
+            padding: 4px 10px;
+            border-left: 2.5px solid #3D6B4F;
+            margin: 2px 0;
+            background: #fff;
+            border-radius: 0 8px 8px 0;
+            font-size: 12px;
+        }
+        .ai-result-preview .kp-item.child { margin-left: 20px; border-left-color: #9DB4A6; }
+        .ai-result-preview .kp-item.grandchild { margin-left: 40px; border-left-color: #C4A44A; font-size: 11px; }
+        .ai-result-preview .kp-note { color: #86868B; font-size: 10px; margin-left: 4px; }
+
+        /* ========== 卡片与统计 ========== */
+        .card {
+            background: #fff;
+            border-radius: 16px;
+            border: 0.5px solid rgba(0,0,0,0.06);
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 14px;
+            margin: 24px 0;
+        }
+
+        /* 两栏布局 */
+        .stats-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin: 16px 0;
+        }
+        .stats-panel {
+            padding: 24px 28px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .stats-panel-label {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #86868B;
+            margin: 0 0 20px 0;
+        }
+
+        /* 打卡 */
+        .streak-hero {
+            display: flex;
+            align-items: baseline;
+            gap: 4px;
+        }
+        .streak-number {
+            font-size: 64px;
+            font-weight: 590;
+            color: #1D1D1F;
+            letter-spacing: -0.03em;
+            line-height: 1;
+        }
+        .streak-unit {
+            font-size: 18px;
+            font-weight: 500;
+            color: #86868B;
+        }
+        .streak-meta {
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            margin-top: 20px;
+        }
+        .streak-meta-item {
+            display: flex;
+            flex-direction: column;
+        }
+        .streak-meta-val {
+            font-size: 20px;
+            font-weight: 590;
+            color: #1D1D1F;
+        }
+        .streak-meta-lbl {
+            font-size: 11px;
+            color: #86868B;
+        }
+        .streak-meta-divider {
+            width: 1px;
+            height: 32px;
+            background: #E5E2DD;
+        }
+        .streak-achievement {
+            display: inline-block;
+            margin-top: 16px;
+            padding: 5px 14px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #3D6B4F;
+            background: rgba(61,107,79,0.06);
+            align-self: flex-start;
+        }
+
+        /* 环形图 */
+        .donut-row {
+            display: flex;
+            align-items: center;
+            gap: 28px;
+        }
+        .donut-chart-wrap { flex-shrink: 0; }
+        .donut-legend-v { display: flex; flex-direction: column; gap: 12px; flex: 1; }
+        .donut-legend-item { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #1D1D1F; }
+        .donut-legend-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+        .donut-legend-val {
+            margin-left: auto;
+            font-weight: 590;
+            font-size: 14px;
+            color: #1D1D1F;
+        }
+        .donut-center-text {
+            font-size: 18px;
+            font-weight: 590;
+            fill: #1D1D1F;
+            text-anchor: middle;
+        }
+
+        /* ========== 错题区 ========== */
+        .section-title {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #86868B;
+            margin: 20px 0 12px 0;
+        }
+
+        /* ========== Ebbinghaus 状态指示点 ========== */
+        .ebb-dot {
+            display: inline-block;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            margin-right: 6px;
+            flex-shrink: 0;
+        }
+        .ebb-dot.overdue { background: #D94E3C; animation: pulse-dot 2s infinite; }
+        .ebb-dot.due { background: #E8B34B; }
+        .ebb-dot.safe { background: #3D6B4F; }
+        .ebb-dot.cold { background: #D4CFC7; }
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+        }
+
+        /* ========== 移动端 ========== */
+        @media (max-width: 768px) {
+            .navbar { padding: 0 16px; }
+            .nav-tab { padding: 5px 10px; font-size: 11px; }
+
+            /* 知识库：纵向布局 */
+            .knowledge-layout {
+                flex-direction: column;
+                gap: 8px;
+            }
+
+            /* 学科栏：横向滚动条 + 隐藏章节，保持紧凑 */
+            .subject-sidebar {
+                width: 100%;
+                flex-shrink: 0;
+                flex-direction: row;
+                gap: 6px;
+                overflow-x: auto;
+                padding-bottom: 4px;
+                max-height: none;
+            }
+            .subject-sidebar h3 { display: none; }
+
+            /* 学科列表横向滚动 */
+            .subject-list-scroll {
+                display: flex;
+                flex-direction: row;
+                gap: 4px;
+                overflow-x: auto;
+                flex: 1 1 auto;
+                min-width: 0;
+            }
+            /* #subject-list 也要变成横向 flex，否则条目仍然纵向堆叠 */
+            #subject-list {
+                display: flex;
+                flex-direction: row;
+                gap: 4px;
+                flex-shrink: 0; /* 防止被父级压缩，保证横向滚动生效 */
+            }
+            .subject-item {
+                white-space: nowrap;
+                padding: 8px 12px;
+                flex-shrink: 0;
+                margin-bottom: 0;
+            }
+            .subject-add-btn {
+                width: auto;
+                white-space: nowrap;
+                margin-top: 0;
+                flex-shrink: 0;
+            }
+
+            /* 移动端隐藏章节列表：屏幕有限，通过思维导图节点交互 */
+            .chapter-list { display: none !important; }
+
+            /* 思维导图容器：flex填充剩余高度 */
+            .tree-container {
+                flex: 1;
+                height: auto;
+                min-height: 340px;
+            }
+
+            .fc-card { width: calc(100vw - 64px); }
+            .ai-inline-header { flex-direction: column; align-items: flex-start; }
+            .ai-inline-tabs { width: 100%; }
+            .ai-inline-tabs button { flex: 1; text-align: center; }
+            .stats-grid { grid-template-columns: repeat(2, 1fr); }
+            .stats-row { grid-template-columns: 1fr; }
+            .main-content { padding: 12px 16px 80px; }
+            .review-filters { flex-wrap: wrap; }
+            .subject-filter-dropdown { min-width: 160px; left: auto; right: 0; }
+        }
+        @media (max-width: 480px) {
+            .nav-brand span { font-size: 13px; }
+            .stats-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+            .stat-value { font-size: 24px; }
+            .streak-number { font-size: 48px; }
+            .donut-row { flex-direction: column; align-items: center; }
+        }
+    </style>
+</head>
+<body>
+
+<!-- ==================== 导航 ==================== -->
+<nav class="navbar">
+    <div class="nav-brand">
+        <span style="font-size:20px;">🌱</span>
+        <span>RecallRoot</span>
+    </div>
+    <div class="nav-tabs" id="nav-tabs">
+        <div class="tab-slider"></div>
+        <button onclick="switchTab('review')" id="tab-review" class="nav-tab">
+            复习<span id="review-badge" class="badge badge-due hidden">0</span><span id="error-badge" class="badge badge-error hidden">0</span>
+        </button>
+        <button onclick="switchTab('knowledge')" id="tab-knowledge" class="nav-tab active">知识树</button>
+        <button onclick="switchTab('stats')" id="tab-stats" class="nav-tab">统计</button>
+    </div>
+</nav>
+
+<!-- ==================== 主内容 ==================== -->
+<main class="main-content">
+
+    <!-- Tab 1: 复习 -->
+    <section id="panel-review" class="tab-panel">
+        <div class="review-header">
+            <div class="review-modes" id="review-modes">
+                <div class="tab-slider"></div>
+                <button onclick="switchReviewMode('list')" id="review-mode-list" class="active">列表</button>
+                <button onclick="switchReviewMode('flashcard')" id="review-mode-flashcard">闪卡</button>
+            </div>
+            <div class="review-filters">
+                <div class="subject-filter-wrap" id="review-filter-wrap">
+                    <button class="subject-filter-trigger" id="review-filter-trigger" onclick="toggleSubjectFilter()">
+                        <span id="review-filter-label">全部学科</span>
+                        <svg class="filter-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    <div class="subject-filter-dropdown" id="review-filter-dropdown"></div>
+                </div>
+                <input type="hidden" id="review-filter-subject" value="">
+                <button id="review-batch-btn" class="hidden btn-accent" onclick="batchReview()">
+                    批量复习 (<span id="batch-count">0</span>)
+                </button>
+            </div>
+        </div>
+        <div id="review-progress-bar" class="hidden progress-bar-wrap">
+            <div class="progress-bar-label"><span>今日进度</span><span id="review-progress-text">0/0</span></div>
+            <div class="progress-bar-track"><div id="review-progress-fill" class="progress-bar-fill" style="width:0%;"></div></div>
+        </div>
+        <div id="review-list-container">
+            <div id="review-empty" class="hidden empty-state">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#3D6B4F" stroke-width="1.5" stroke-linecap="round">
+                    <circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>
+                </svg>
+                <p>今天没有需要复习的知识点</p>
+                <p class="sub">去知识树添加新知识吧</p>
+            </div>
+            <div id="review-list" class="space-y-3"></div>
+        </div>
+        <div id="review-errors-section" class="hidden mt-5">
+            <h3 class="section-title">错题复习</h3>
+            <span id="error-review-count" class="text-xs text-mist"></span>
+            <div id="error-review-list"></div>
+        </div>
+        <!-- 闪卡 -->
+        <div id="review-flashcard-container" class="hidden flex flex-col items-center py-6">
+            <div class="text-xs text-mist mb-2" id="flashcard-progress">第 1/10 张</div>
+            <div class="fc-scene mb-5">
+                <div class="fc-card" id="flashcard" onclick="flipCard()">
+                    <div class="fc-face fc-front">
+                        <p class="fc-subject" id="fc-subject"></p>
+                        <p class="fc-name" id="fc-name"></p>
+                        <p class="fc-hint">点击翻转查看详情</p>
+                    </div>
+                    <div class="fc-face fc-back">
+                        <p class="fc-note" id="fc-note"></p>
+                        <div class="fc-meta"><span id="fc-chapter"></span><span id="fc-stage"></span></div>
+                    </div>
+                </div>
+            </div>
+            <div class="fc-actions">
+                <button onclick="flashcardAnswer('forgot')" class="fc-btn forgot">忘了<span class="text-[10px] opacity-60 block">重置进度</span></button>
+                <button onclick="flashcardAnswer('hard')" class="fc-btn hard">困难<span class="text-[10px] opacity-60 block">保持阶段</span></button>
+                <button onclick="flashcardAnswer('easy')" class="fc-btn easy">简单<span class="text-[10px] opacity-60 block">正常推进</span></button>
+                <button onclick="flashcardAnswer('mastered')" class="fc-btn mastered">已掌握<span class="text-[10px] opacity-60 block">→ 已掌握</span></button>
+            </div>
+            <div id="flashcard-done" class="hidden fc-done">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#3D6B4F" stroke-width="1.5" stroke-linecap="round">
+                    <circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>
+                </svg>
+                <p>复习完成</p>
+                <button onclick="initFlashcards()" class="btn btn-primary text-xs mt-3">再来一轮</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- Tab 2: 知识树 -->
+    <section id="panel-knowledge" class="tab-panel active">
+        <div class="search-wrap">
+            <input type="text" id="search-input" placeholder="搜索知识点..." class="input" oninput="handleSearch()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <div id="search-results" class="hidden search-results"></div>
+        </div>
+        <div class="knowledge-layout">
+            <div class="subject-sidebar">
+                <h3>学科</h3>
+                <div class="subject-list-scroll">
+                    <div id="subject-list"><p class="text-mist text-sm">暂无学科</p></div>
+                </div>
+                <button onclick="showAddSubject()" class="subject-add-btn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    添加学科
+                </button>
+            </div>
+            <div class="tree-container" id="detail-panel">
+                <div id="mindmap-placeholder" class="tree-placeholder">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#3D6B4F" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 6v12M6 12h12"/></svg>
+                    <span>选择左侧学科查看知识树</span>
+                </div>
+                <svg id="mindmap-svg" style="display:none;cursor:grab;"></svg>
+                <div id="mindmap-controls" class="hidden tree-controls">
+                    <button onclick="mindmapZoom(1.2)">+</button>
+                    <button onclick="mindmapZoom(0.8)">−</button>
+                    <button onclick="mindmapReset()">↺</button>
+                </div>
+                <div id="node-popup" class="hidden node-popup" onmouseleave="hideNodePopup()">
+                    <p class="node-popup-title" id="popup-title"></p>
+                    <p class="node-popup-meta" id="popup-info"></p>
+                    <div class="node-popup-actions" id="popup-actions"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ====== AI 知识助手（内联） ====== -->
+        <div id="ai-inline-section" class="card mt-5">
+            <div class="ai-inline-header">
+                <div class="flex items-center gap-2.5">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#3D6B4F" stroke-width="2" stroke-linecap="round">
+                        <path d="M12 2a4 4 0 0 1 4 4v1h2a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/>
+                        <circle cx="12" cy="15" r="2"/>
+                    </svg>
+                    <h4 style="font-size:14px;font-weight:590;margin:0;color:#1D1D1F;">AI 知识助手</h4>
+                </div>
+                <div class="ai-inline-tabs">
+                    <button onclick="switchAiTab('vision')" id="ai-tab-vision" class="active">拍照识题</button>
+                    <button onclick="switchAiTab('text')" id="ai-tab-text">文字输题</button>
+                    <button onclick="switchAiTab('recommend')" id="ai-tab-recommend">推荐</button>
+                    <button onclick="switchAiTab('settings')" id="ai-tab-settings">设置</button>
+                </div>
+            </div>
+            <div class="ai-inline-body">
+                <!-- 拍照识题 -->
+                <div id="ai-panel-vision" class="ai-sub-panel active">
+                    <div class="flex gap-4" style="flex-wrap:wrap;">
+                        <div style="flex:1;min-width:180px;">
+                            <div id="upload-zone" class="upload-zone"
+                                onclick="document.getElementById('ai-file-input').click()"
+                                ondrop="handleAiDrop(event)" ondragover="event.preventDefault()">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                                <span>点击上传题目图片</span>
+                                <span style="font-size:10px;opacity:0.6;">JPG/PNG ≤10MB</span>
+                            </div>
+                            <img id="ai-preview" class="hidden" style="width:100%;max-height:120px;object-fit:contain;border-radius:10px;margin-top:8px;" src="" alt="预览">
+                            <button id="ai-clear-img" class="hidden btn btn-ghost btn-small text-signal mt-1" onclick="clearAiImage()">清除图片</button>
+                            <input type="file" id="ai-file-input" accept="image/*" style="display:none;" onchange="handleAiFile(event)">
+                        </div>
+                        <div style="flex:1;min-width:180px;">
+                            <p style="font-size:12px;color:#86868B;margin:0 0 8px 0;">上传题目图片，AI 自动识别并提取知识点体系。</p>
+                            <label class="flex items-center gap-1.5 text-xs text-mist mb-2 cursor-pointer">
+                                <input type="checkbox" id="ai-with-context" style="accent-color:#3D6B4F;"> 结合现有知识库（避免重复）
+                            </label>
+                            <button id="ai-vision-btn" onclick="analyzeImage()" class="btn btn-primary w-full text-xs">开始分析</button>
+                            <div id="ai-vision-loading" class="hidden text-xs text-mist mt-2 flex items-center gap-2">
+                                <svg class="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#E5E2DD" stroke-width="3"/><path d="M12 2a10 10 0 0 1 10 10" stroke="#3D6B4F" stroke-width="3" stroke-linecap="round"/></svg>
+                                识别中...
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- 文字输题 -->
+                <div id="ai-panel-text" class="ai-sub-panel">
+                    <textarea id="ai-text-input" rows="3" placeholder="输入题目或知识点描述，AI 将为你构建知识体系..." class="input mb-3"></textarea>
+                    <button onclick="analyzeText()" class="btn btn-primary text-xs">分析文本</button>
+                    <div id="ai-text-loading" class="hidden text-xs text-mist mt-2 flex items-center gap-2">
+                        <svg class="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#E5E2DD" stroke-width="3"/><path d="M12 2a10 10 0 0 1 10 10" stroke="#3D6B4F" stroke-width="3" stroke-linecap="round"/></svg>
+                        分析中...
+                    </div>
+                </div>
+                <!-- 推荐 -->
+                <div id="ai-panel-recommend" class="ai-sub-panel">
+                    <p class="text-xs text-mist mb-3">AI 将分析你的知识库，推荐下一步学习内容。</p>
+                    <button onclick="aiRecommend()" class="btn btn-primary text-xs">分析我的知识库</button>
+                    <div id="ai-recommend-loading" class="hidden text-xs text-mist mt-2 flex items-center gap-2">
+                        <svg class="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#E5E2DD" stroke-width="3"/><path d="M12 2a10 10 0 0 1 10 10" stroke="#3D6B4F" stroke-width="3" stroke-linecap="round"/></svg>
+                        分析中...
+                    </div>
+                    <div id="ai-recommend-result" class="mt-3"></div>
+                </div>
+                <!-- 设置 -->
+                <div id="ai-panel-settings" class="ai-sub-panel">
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+                        <div><label class="input-label">API Base URL</label><input id="ai-config-base" type="text" placeholder="https://api.openai.com/v1" class="input"></div>
+                        <div><label class="input-label">API Key</label><input id="ai-config-key" type="password" placeholder="sk-..." class="input"><p id="ai-key-hint" class="text-[10px] text-mist mt-1"></p></div>
+                        <div><label class="input-label">文本模型</label><input id="ai-config-model" type="text" placeholder="deepseek-chat" class="input"></div>
+                        <div><label class="input-label">视觉模型 ID</label><input id="ai-config-vision-model" type="text" placeholder="留空使用文本模型" class="input"></div>
+                        <div><label class="input-label">视觉 API Base URL</label><input id="ai-config-vision-base" type="text" placeholder="默认使用上方地址" class="input"></div>
+                        <div><label class="input-label">视觉 API Key</label><input id="ai-config-vision-key" type="password" placeholder="默认使用上方 Key" class="input"></div>
+                    </div>
+                    <div class="flex gap-2 mt-3">
+                        <button onclick="saveAiConfig()" class="btn btn-primary text-xs">保存</button>
+                        <button onclick="testAiConnection()" class="btn btn-ghost text-xs">测试连接</button>
+                    </div>
+                    <div id="ai-config-msg" class="text-xs mt-2"></div>
+                </div>
+            </div>
+            <!-- AI 结果预览 -->
+            <div id="ai-result-preview" class="hidden ai-result-preview">
+                <div class="flex items-center justify-between mb-2">
+                    <h4 style="font-size:12px;font-weight:590;margin:0;">AI 生成的知识体系</h4>
+                    <div class="flex gap-2">
+                        <button id="ai-edit-toggle" onclick="toggleAiEdit()" class="btn btn-ghost btn-small">纠正</button>
+                        <button onclick="clearAiResult()" class="btn btn-ghost btn-small">清除</button>
+                        <button onclick="importAiResult()" class="btn btn-primary btn-small">导入</button>
+                    </div>
+                </div>
+                <div id="ai-result-tree"></div>
+                <div id="ai-import-status" class="hidden text-xs mt-2"></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Tab 3: 统计 -->
+    <section id="panel-stats" class="tab-panel">
+        <!-- 概览卡片 -->
+        <div class="stats-grid" id="stats-cards"></div>
+
+        <!-- 两栏：打卡 + 环形图 -->
+        <div class="stats-row">
+            <!-- 左：连续打卡 -->
+            <div class="card stats-panel">
+                <p class="stats-panel-label">学习连续打卡</p>
+                <div class="streak-hero">
+                    <span class="streak-number" id="streak-count">0</span>
+                    <span class="streak-unit">天</span>
+                </div>
+                <div class="streak-meta">
+                    <div class="streak-meta-item">
+                        <span class="streak-meta-val" id="streak-longest">0</span>
+                        <span class="streak-meta-lbl">最长连续</span>
+                    </div>
+                    <div class="streak-meta-divider"></div>
+                    <div class="streak-meta-item">
+                        <span class="streak-meta-val" id="streak-total">0</span>
+                        <span class="streak-meta-lbl">总学习天数</span>
+                    </div>
+                </div>
+                <div id="streak-badge" class="streak-achievement">--</div>
+            </div>
+
+            <!-- 右：环形图 -->
+            <div class="card stats-panel">
+                <p class="stats-panel-label">知识掌握分布</p>
+                <div class="donut-row">
+                    <div class="donut-chart-wrap">
+                        <svg width="120" height="120" viewBox="0 0 100 100">
+                            <circle cx="50" cy="50" r="40" fill="none" stroke="#F2F1ED" stroke-width="10"/>
+                            <circle id="donut-mastered" cx="50" cy="50" r="40" fill="none" stroke="#3D6B4F" stroke-width="10"
+                                stroke-linecap="round" stroke-dasharray="0 251.3" stroke-dashoffset="0"
+                                transform="rotate(-90 50 50)" style="transition: stroke-dasharray 0.7s cubic-bezier(0.25,0.1,0.25,1);"/>
+                            <circle id="donut-pending" cx="50" cy="50" r="40" fill="none" stroke="#E8B34B" stroke-width="10"
+                                stroke-linecap="round" stroke-dasharray="0 251.3" stroke-dashoffset="0"
+                                transform="rotate(-90 50 50)" style="transition: stroke-dasharray 0.7s cubic-bezier(0.25,0.1,0.25,1);"/>
+                            <circle id="donut-overdue" cx="50" cy="50" r="40" fill="none" stroke="#D94E3C" stroke-width="10"
+                                stroke-linecap="round" stroke-dasharray="0 251.3" stroke-dashoffset="0"
+                                transform="rotate(-90 50 50)" style="transition: stroke-dasharray 0.7s cubic-bezier(0.25,0.1,0.25,1);"/>
+                            <text id="donut-pct" class="donut-center-text" x="50" y="55">0%</text>
+                        </svg>
+                    </div>
+                    <div class="donut-legend-v">
+                        <div class="donut-legend-item">
+                            <span class="donut-legend-dot" style="background:#3D6B4F;"></span>
+                            <span>已掌握</span>
+                            <span class="donut-legend-val" id="donut-mastered-val">0</span>
+                        </div>
+                        <div class="donut-legend-item">
+                            <span class="donut-legend-dot" style="background:#E8B34B;"></span>
+                            <span>待复习</span>
+                            <span class="donut-legend-val" id="donut-pending-val">0</span>
+                        </div>
+                        <div class="donut-legend-item">
+                            <span class="donut-legend-dot" style="background:#D94E3C;"></span>
+                            <span>已过期</span>
+                            <span class="donut-legend-val" id="donut-overdue-val">0</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 各学科进度 -->
+        <p class="stats-panel-label" style="margin-top:20px;">各学科掌握进度</p>
+        <div class="card" style="padding:20px 24px;">
+            <div id="subject-progress"></div>
+        </div>
+    </section>
+
+</main>
+
+<!-- AI section moved inline — see knowledge panel below -->
+
+<!-- ==================== 弹窗（ID 完全保留以兼容 app.js） ==================== -->
+
+<!-- 确认弹窗 -->
+<div id="modal-confirm" class="hidden modal-overlay" onclick="if(event.target===this)closeModal('modal-confirm')">
+    <div class="modal-card">
+        <h3>确认操作</h3>
+        <p id="confirm-msg" class="text-sm text-mist mb-4"></p>
+        <div class="flex gap-2">
+            <button id="confirm-btn" class="btn btn-primary flex-1">确认</button>
+            <button onclick="closeModal('modal-confirm')" class="btn btn-ghost">取消</button>
+        </div>
+    </div>
+</div>
+
+<!-- 学科弹窗 -->
+<div id="modal-subject" class="hidden modal-overlay" onclick="if(event.target===this)closeModal('modal-subject')">
+    <div class="modal-card">
+        <h3>添加学科</h3>
+        <input id="input-subject-name" placeholder="学科名称" class="input mb-3">
+        <input id="input-subject-color" type="color" value="#3D6B4F" class="mb-3">
+        <button onclick="addSubject()" class="btn btn-primary w-full">确认</button>
+    </div>
+</div>
+
+<!-- 章节弹窗 -->
+<div id="modal-chapter" class="hidden modal-overlay" onclick="if(event.target===this)closeModal('modal-chapter')">
+    <div class="modal-card">
+        <h3 id="modal-chapter-title">添加章节</h3>
+        <input id="input-chapter-name" placeholder="章节名称" class="input mb-3">
+        <button id="confirm-btn-chapter" class="btn btn-primary w-full" onclick="addChapter()">确认</button>
+    </div>
+</div>
+
+<!-- 知识点弹窗 -->
+<div id="modal-point" class="hidden modal-overlay" onclick="if(event.target===this)closeModal('modal-point')">
+    <div class="modal-card">
+        <h3 id="modal-point-title">知识点</h3>
+        <input id="input-point-name" placeholder="知识点名称" class="input mb-2">
+        <textarea id="input-point-note" rows="2" placeholder="说明（可选）" class="input mb-2"></textarea>
+        <select id="input-point-review-stage" class="input mb-3">
+            <option value="0">阶段 0 — 今天复习</option><option value="1">阶段 1 — 1天后</option>
+            <option value="2">阶段 2 — 2天后</option><option value="3">阶段 3 — 4天后</option>
+            <option value="4">阶段 4 — 7天后</option><option value="5">阶段 5 — 15天后</option>
+            <option value="6">阶段 6 — 30天后</option>
+        </select>
+        <div class="flex gap-2">
+            <button onclick="savePoint()" class="btn btn-primary flex-1">保存</button>
+            <button id="point-delete-btn" onclick="deletePoint()" class="hidden btn btn-ghost text-signal">删除</button>
+        </div>
+    </div>
+</div>
+
+<!-- 错题弹窗 -->
+<div id="modal-error" class="hidden modal-overlay" onclick="if(event.target===this)closeModal('modal-error')">
+    <div class="modal-card">
+        <h3>错题记录 — <span id="error-kp-name"></span></h3>
+        <input id="input-error-question" placeholder="题目/问题描述" class="input mb-2">
+        <input id="input-error-answer" placeholder="正确答案" class="input mb-2">
+        <input id="input-error-note" placeholder="备注（可选）" class="input mb-3">
+        <button onclick="addErrorNote()" class="btn btn-primary w-full mb-3">添加错题</button>
+        <div id="error-list" class="space-y-2"></div>
+    </div>
+</div>
+
+<!-- 关联弹窗 -->
+<div id="modal-link" class="hidden modal-overlay" onclick="if(event.target===this)closeModal('modal-link')">
+    <div class="modal-card">
+        <h3>知识点关联 — <span id="link-kp-name"></span></h3>
+        <input id="input-link-search" placeholder="搜索关联知识点..." class="input mb-2" oninput="searchForLink()">
+        <div id="link-search-results" class="mb-2 max-h-40 overflow-y-auto"></div>
+        <select id="input-link-type" class="input mb-3">
+            <option value="related">相关</option><option value="prerequisite">前置</option><option value="extension">扩展</option>
+        </select>
+        <div id="link-existing" class="space-y-1 mb-3"></div>
+        <button onclick="addKpLink()" class="btn btn-primary w-full">添加关联</button>
+    </div>
+</div>
+
+<!-- ==================== Toast ==================== -->
+<div id="toast" class="toast"></div>
+
+<script src="/static/app.js?v=14"></script>
+</body>
+</html>
