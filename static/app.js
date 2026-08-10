@@ -13,14 +13,14 @@ let expandedNodeIds = new Set(); // 记录已展开的章节/知识点 ID
 
 // ==================== 初始化 ====================
 document.addEventListener("DOMContentLoaded", () => {
+    // 注入兜底规则：确保 hidden 类绝对生效（Tailwind CDN 加载时序不可控时仍然可靠）
+    const fixStyle = document.createElement("style");
+    fixStyle.textContent = ".hidden{display:none!important}";
+    document.head.appendChild(fixStyle);
     // HTML 已预设知识树为激活态，直接加载数据，不调 switchTab 避免闪烁
     loadSubjects();
     loadReviewBadge();
     loadErrorBadge();
-    setTimeout(() => {
-        moveTabSlider("nav-tabs", "tab-knowledge");
-        moveTabSlider("review-modes", "review-mode-list");
-    }, 50);
     // 窗口大小改变时重算
     window.addEventListener("resize", () => {
         const activeNav = document.querySelector(".nav-tab.active");
@@ -28,6 +28,20 @@ document.addEventListener("DOMContentLoaded", () => {
         if (activeNav) moveTabSlider("nav-tabs", activeNav.id);
         if (activeRev) moveTabSlider("review-modes", activeRev.id);
     });
+});
+
+// Tailwind CDN + 字体加载完毕后，一次性定位滑块并开启过渡动画
+function initSliders() {
+    const navActive = document.querySelector(".nav-tab.active");
+    const revActive = document.querySelector(".review-modes button.active");
+    if (navActive) moveTabSlider("nav-tabs", navActive.id);
+    if (revActive) moveTabSlider("review-modes", revActive.id);
+    // 开启过渡动画（CSS 默认 transition: none，定位完成后才能开）
+    document.querySelectorAll(".tab-slider").forEach(s => s.classList.add("ready"));
+}
+window.addEventListener("load", () => {
+    initSliders();
+    setTimeout(initSliders, 300); // 慢网兜底
 });
 
 // ==================== 分段控件滑动指示器 ====================
@@ -52,7 +66,14 @@ function switchTab(tab) {
     document.getElementById("tab-" + tab).classList.add("active");
     moveTabSlider("nav-tabs", "tab-" + tab);
 
-    if (tab === "review") { loadReviewFilters(); loadTodayReviews(); loadTodayErrors(); }
+    if (tab === "review") {
+        loadReviewFilters(); loadTodayReviews(); loadTodayErrors();
+        // 复习面板刚变为可见，需要等 transition 完成后才能正确读取 offset
+        setTimeout(() => {
+            const activeRev = document.querySelector(".review-modes button.active");
+            if (activeRev) moveTabSlider("review-modes", activeRev.id);
+        }, 300);
+    }
     if (tab === "knowledge") loadSubjects();
     if (tab === "stats") loadStats();
 }
@@ -190,6 +211,10 @@ async function selectSubject(id) {
     // 第二步：切换状态 + 渲染新内容
     currentSubjectId = id;
     expandedNodeIds.clear();
+    // 更新移动端章节条标签
+    const mobileLabel = document.getElementById("mobile-chapter-label");
+    const subjItem = document.querySelector(`.subject-item[data-subject-id="${id}"] span:not(.subject-dot)`);
+    if (mobileLabel && subjItem) mobileLabel.textContent = subjItem.textContent.trim() + " · 章节";
     const newItem = document.querySelector(`.subject-item[data-subject-id="${id}"]`);
     if (newItem) newItem.classList.add("selected");
     if (svg) svg.style.display = "block";
@@ -241,6 +266,12 @@ async function loadChapters(subjectId) {
             <span style="font-size:14px;line-height:1;">+</span> 添加章节
         </button>
     `;
+
+    // 如果移动端抽屉开着，同步刷新
+    const sheet = document.getElementById("chapter-sheet-overlay");
+    if (sheet && !sheet.classList.contains("hidden")) {
+        refreshChapterSheet();
+    }
 }
 
 function showAddChapter(subjectId) {
@@ -248,6 +279,54 @@ function showAddChapter(subjectId) {
     document.getElementById("input-chapter-name").value = "";
     showModal("modal-chapter");
     document.getElementById("input-chapter-name").focus();
+}
+
+// ==================== 移动端章节底部抽屉 ====================
+async function openChapterSheet() {
+    if (!currentSubjectId) {
+        showToast("请先选择学科");
+        return;
+    }
+    const overlay = document.getElementById("chapter-sheet-overlay");
+    overlay.classList.remove("hidden");
+    await refreshChapterSheet();
+}
+
+function closeChapterSheet() {
+    document.getElementById("chapter-sheet-overlay").classList.add("hidden");
+}
+
+async function refreshChapterSheet() {
+    if (!currentSubjectId) return;
+    const res = await fetch(API + "/subjects/" + currentSubjectId + "/chapters");
+    const chapters = await res.json();
+    const listEl = document.getElementById("chapter-sheet-list");
+    const titleEl = document.getElementById("chapter-sheet-title");
+
+    // 更新标题为学科名
+    const subjRes = await fetch(API + "/subjects");
+    const subjects = await subjRes.json();
+    const subj = subjects.find(s => s.id === currentSubjectId);
+    if (subj) titleEl.textContent = subj.name + " · 章节";
+    else titleEl.textContent = "章节";
+
+    if (chapters.length === 0) {
+        listEl.innerHTML = '<p style="color:#86868B;font-size:13px;text-align:center;padding:20px;">暂无章节</p>';
+    } else {
+        listEl.innerHTML = chapters.map(ch => `
+            <div class="sheet-chapter-row">
+                <span class="sheet-chapter-dot"></span>
+                <span>${esc(ch.name)}</span>
+                <span class="sheet-chapter-count">${ch.kp_count}个知识点</span>
+            </div>
+        `).join("");
+    }
+
+    // 确保添加按钮指向当前学科
+    document.getElementById("chapter-sheet-add-btn").onclick = () => {
+        closeChapterSheet();
+        showAddChapter(currentSubjectId);
+    };
 }
 
 function confirmDeleteChapter(subjectId, chapterId, name) {
@@ -357,13 +436,41 @@ function buildPointTree(points) {
 }
 
 // 展开/折叠切换
-function toggleNode(nodeId) {
+async function toggleNode(nodeId) {
     if (expandedNodeIds.has(nodeId)) {
         expandedNodeIds.delete(nodeId);
     } else {
         expandedNodeIds.add(nodeId);
     }
-    if (currentSubjectId) renderMindMap(currentSubjectId);
+    if (currentSubjectId) {
+        // 保存：视口中心对应的 SVG 坐标 & 当前缩放
+        const savedScale = MM.scale;
+        const svgEl = MM.svg;
+        let svgCX = 600, svgCY = 200; // 默认值（viewBox 中心附近）
+        if (svgEl) {
+            const rect = svgEl.getBoundingClientRect();
+            const cx = rect.width / 2;   // 屏幕视口中心
+            const cy = rect.height / 2;
+            // 屏幕像素 → 当前缩放下的内部坐标
+            svgCX = (cx - MM.tx) / MM.scale;
+            svgCY = (cy - MM.ty) / MM.scale;
+        }
+        await renderMindMap(currentSubjectId);
+        stopInertia();
+        // 重绘后：让同一个 SVG 坐标仍在视口中心
+        MM.scale = savedScale;
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                if (!MM.svg) return;
+                const rect = MM.svg.getBoundingClientRect();
+                const cx = rect.width / 2;
+                const cy = rect.height / 2;
+                MM.tx = cx - svgCX * savedScale;
+                MM.ty = cy - svgCY * savedScale;
+                applyTransform();
+            });
+        });
+    }
 }
 
 // 在节点右侧添加展开/折叠小圆钮（极简版）
@@ -778,45 +885,121 @@ function setupMindMapEvents() {
     svg.onmouseleave = () => { MM.panning = false; svg.style.cursor = "grab"; };
     svg.onwheel = (e) => { e.preventDefault(); mindmapZoom(e.deltaY < 0 ? 1.1 : 0.9, e.clientX, e.clientY); };
 
-    // 触屏事件
-    let touches0 = null; // 初始双指距离
-    let initScale = 1;
+    // ====== 触屏事件（v4：落点在节点上也能拖拽，小动→点击，大动→平移） ======
+    const DRAG_THRESHOLD = 8; // 超过 8px 才算拖拽
+    let pinchBase = null;
+    let panVX = 0, panVY = 0, panLastT = 0;
+    let inertiaRaf = null;
+    let touchStartOnNode = false;  // 落点是否在节点/按钮上
+    let touchHasMoved = false;    // 本轮触摸是否有明显位移
+
+    function stopInertia() {
+        if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = null; }
+    }
+
+    function startInertia() {
+        stopInertia();
+        const friction = 0.90;
+        const minV = 0.8;
+        function step() {
+            panVX *= friction; panVY *= friction;
+            if (Math.abs(panVX) < minV && Math.abs(panVY) < minV) {
+                inertiaRaf = null;
+                return;
+            }
+            MM.tx += panVX; MM.ty += panVY;
+            applyTransform();
+            inertiaRaf = requestAnimationFrame(step);
+        }
+        inertiaRaf = requestAnimationFrame(step);
+    }
+
     svg.addEventListener("touchstart", (e) => {
-        if (e.target.closest("g[data-id]") || e.target.closest(".mm-expand-toggle")) return;
+        stopInertia();
+        pinchBase = null;
+        touchHasMoved = false;
+        // 记录落点是否在可交互元素上
+        touchStartOnNode = !!(e.target.closest("g[data-id]") || e.target.closest(".mm-expand-toggle"));
+
         if (e.touches.length === 1) {
-            MM.panning = true; MM.px = e.touches[0].clientX; MM.py = e.touches[0].clientY;
+            MM.panning = true;
+            MM.px = e.touches[0].clientX; MM.py = e.touches[0].clientY;
+            MM.startX = e.touches[0].clientX; MM.startY = e.touches[0].clientY; // 用于判断阈值
+            panVX = 0; panVY = 0; panLastT = Date.now();
         } else if (e.touches.length === 2) {
             MM.panning = false;
             const dx = e.touches[0].clientX - e.touches[1].clientX;
             const dy = e.touches[0].clientY - e.touches[1].clientY;
-            touches0 = Math.sqrt(dx * dx + dy * dy);
-            initScale = MM.scale;
+            pinchBase = {
+                startDist: Math.sqrt(dx * dx + dy * dy),
+                startScale: MM.scale,
+            };
         }
     }, { passive: false });
+
     svg.addEventListener("touchmove", (e) => {
         e.preventDefault();
         if (e.touches.length === 1 && MM.panning) {
-            MM.tx += e.touches[0].clientX - MM.px;
-            MM.ty += e.touches[0].clientY - MM.py;
-            MM.px = e.touches[0].clientX; MM.py = e.touches[0].clientY;
-            applyTransform();
-        } else if (e.touches.length === 2 && touches0) {
+            const dx = e.touches[0].clientX - MM.px;
+            const dy = e.touches[0].clientY - MM.py;
+            const totalDx = e.touches[0].clientX - MM.startX;
+            const totalDy = e.touches[0].clientY - MM.startY;
+            // 超过阈值：正式进入拖拽模式，阻止节点点击
+            if (!touchHasMoved && (Math.abs(totalDx) > DRAG_THRESHOLD || Math.abs(totalDy) > DRAG_THRESHOLD)) {
+                touchHasMoved = true;
+            }
+            if (touchHasMoved) {
+                MM.tx += dx; MM.ty += dy;
+                MM.px = e.touches[0].clientX; MM.py = e.touches[0].clientY;
+                const now = Date.now();
+                const dt = Math.max(now - panLastT, 1);
+                panVX = dx / dt * 10; panVY = dy / dt * 10;
+                panLastT = now;
+                applyTransform();
+            }
+        } else if (e.touches.length === 2 && pinchBase) {
+            touchHasMoved = true; // 双指操作肯定是主动交互
             const dx = e.touches[0].clientX - e.touches[1].clientX;
             const dy = e.touches[0].clientY - e.touches[1].clientY;
             const dist = Math.sqrt(dx * dx + dy * dy);
-            // 以双指中点为缩放焦点
             const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
             const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-            const f = dist / touches0;
-            mindmapZoom(f, midX, midY);
-            // 更新基准，避免累积：直接设 scale 为新值，touches0 也跟着更新
-            initScale = MM.scale;
-            const ndx = e.touches[0].clientX - e.touches[1].clientX;
-            const ndy = e.touches[0].clientY - e.touches[1].clientY;
-            touches0 = Math.sqrt(ndx * ndx + ndy * ndy);
+            const rect = svg.getBoundingClientRect();
+            const mx = midX - rect.left;
+            const my = midY - rect.top;
+            const svgX = (mx - MM.tx) / MM.scale;
+            const svgY = (my - MM.ty) / MM.scale;
+            const newScale = Math.max(0.3, Math.min(3, pinchBase.startScale * dist / pinchBase.startDist));
+            MM.scale = newScale;
+            MM.tx = mx - svgX * newScale;
+            MM.ty = my - svgY * newScale;
+            applyTransform();
         }
     }, { passive: false });
-    svg.addEventListener("touchend", () => { MM.panning = false; touches0 = null; });
+
+    svg.addEventListener("touchend", (e) => {
+        pinchBase = null;
+        if (!MM.panning) return;
+        MM.panning = false;
+        // 如果落在节点上且没有明显移动 → 让 click 事件自然触发（节点交互）
+        if (touchStartOnNode && !touchHasMoved) {
+            return;
+        }
+        // 有明显拖拽 → 阻止后续 click
+        if (touchHasMoved) {
+            // 短时间内拦截 click，防止拖拽结束误触节点
+            const preventClick = (ev) => {
+                ev.stopPropagation();
+                ev.preventDefault();
+                svg.removeEventListener("click", preventClick, true);
+            };
+            svg.addEventListener("click", preventClick, true);
+            setTimeout(() => svg.removeEventListener("click", preventClick, true), 50);
+        }
+        if (Math.abs(panVX) > 1 || Math.abs(panVY) > 1) {
+            startInertia();
+        }
+    });
 
     svg.addEventListener("mouseover", (e) => {
         const gEl = e.target.closest("g[data-type]");
@@ -832,8 +1015,15 @@ function setupMindMapEvents() {
 }
 
 function applyTransform() {
-    if (!MM.g) return;
-    MM.g.setAttribute("transform", `translate(${MM.tx}, ${MM.ty}) scale(${MM.scale})`);
+    if (!MM.g || !MM.svg) return;
+    // MM.tx/ty 为屏幕像素，需按 viewBox → 屏幕的比例转为 SVG 坐标
+    const vbW = MM.svg.viewBox.baseVal.width;
+    const vbH = MM.svg.viewBox.baseVal.height;
+    const sw = MM.svg.clientWidth || 1;
+    const sh = MM.svg.clientHeight || 1;
+    const tx_vb = MM.tx * (vbW / sw);
+    const ty_vb = MM.ty * (vbH / sh);
+    MM.g.setAttribute("transform", `translate(${tx_vb}, ${ty_vb}) scale(${MM.scale})`);
 }
 
 function mindmapZoom(f, cx, cy) {
@@ -860,7 +1050,7 @@ function mindmapZoom(f, cx, cy) {
     applyTransform();
 }
 
-function mindmapReset() { MM.scale = 1; MM.tx = 0; MM.ty = 0; applyTransform(); }
+function mindmapReset() { stopInertia(); MM.scale = 1; MM.tx = 0; MM.ty = 0; applyTransform(); }
 
 // ================ 子节点弹窗 ================
 
@@ -1143,7 +1333,7 @@ async function loadReviewFilters() {
             return `<button class="filter-option ${active ? 'active' : ''}" onclick="selectReviewFilter('${s.id}', '${esc(s.name)}')">
                 <span class="filter-dot" style="background:${s.color};"></span>
                 ${esc(s.name)}
-                <span class="filter-count">${s.total}题</span>
+                <span class="filter-count">${s.total}个</span>
             </button>`;
         }).join("")}
     `;
@@ -1192,35 +1382,34 @@ async function loadTodayReviews() {
         fetch(API + "/review/today/count")
     ]);
     const points = await reviewRes.json();
-    const { count } = await countRes.json();
+    const countData = await countRes.json();
+    const count = countData.count || 0;
+    const done = countData.done || 0;
+    const total = countData.total || (done + count);
     reviewSelectedIds.clear();
 
-    // 角标
+    // 角标（待复习数量 = count）
     const badge = document.getElementById("review-badge");
     if (count > 0) { badge.textContent = count; badge.classList.remove("hidden"); }
     else { badge.classList.add("hidden"); }
 
-    // 进度条 —— 始终显示，维持布局稳定
+    // 进度条 —— 基于后端真实数据：已完成 done / 总量 total
     const pb = document.getElementById("review-progress-bar");
     const pFill = document.getElementById("review-progress-fill");
     const pText = document.getElementById("review-progress-text");
     pb.classList.remove("hidden");
-    if (points.length > 0) {
-        pFill.style.width = "0%";
-        pText.textContent = `0/${points.length}`;
-    } else if (count > 0) {
-        // 当前筛选条件下无待复习，但今天有总量 → 全部完成
-        pFill.style.width = "100%";
-        pText.textContent = "今日已完成";
+    if (total > 0) {
+        const pct = Math.round((done / total) * 100);
+        pFill.style.width = pct + "%";
+        pText.textContent = done >= total ? "今日已完成" : `${done}/${total}`;
     } else {
-        // 今天确实没有复习计划
         pFill.style.width = "0%";
         pText.textContent = "暂无计划";
     }
 
     // 批量按钮 —— 无待复习时保留占位，避免布局跳变
     const batchBtn = document.getElementById("review-batch-btn");
-    batchBtn.classList.remove("hidden");
+    batchBtn.classList.remove("hidden", "btn-accent-active");
     if (points.length === 0) {
         batchBtn.disabled = true;
         batchBtn.innerHTML = "全部完成 ✓";
@@ -1293,6 +1482,12 @@ function toggleReviewSelect(cb, id) {
 
 function updateBatchCount() {
     document.getElementById("batch-count").textContent = reviewSelectedIds.size;
+    const btn = document.getElementById("review-batch-btn");
+    if (reviewSelectedIds.size > 0) {
+        btn.classList.add("btn-accent-active");
+    } else {
+        btn.classList.remove("btn-accent-active");
+    }
 }
 
 async function batchReview() {
@@ -1354,14 +1549,6 @@ async function markReviewed(pointId) {
     }
     await loadTodayReviews();
     await loadReviewBadge();
-    // 更新进度条
-    const doneEl = document.getElementById("review-progress-text");
-    if (doneEl && !doneEl.textContent.startsWith("0/")) {
-        const [d, t] = doneEl.textContent.split("/").map(Number);
-        const newDone = (d || 0) + 1;
-        document.getElementById("review-progress-fill").style.width = (newDone / t * 100) + "%";
-        doneEl.textContent = `${newDone}/${t}`;
-    }
 }
 
 async function loadReviewBadge() {
@@ -1743,7 +1930,7 @@ async function analyzeImage() {
                 type: "image",
                 content: aiImageData.base64,
                 mime_type: aiImageData.mime_type,
-                context: document.getElementById("ai-with-context")?.checked || false
+                context: true
             })
         });
         const data = await res.json();
@@ -1779,7 +1966,7 @@ async function analyzeText() {
             body: JSON.stringify({
                 type: "text",
                 content: text,
-                context: document.getElementById("ai-with-context")?.checked || false
+                context: true
             })
         });
         const data = await res.json();

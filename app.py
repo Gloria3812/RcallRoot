@@ -14,7 +14,7 @@ app = Flask(__name__, static_folder="static")
 DB_PATH = "knowledge.db"
 
 # 艾宾浩斯复习间隔（天）
-EBBINGHAUS_INTERVALS = [0, 1, 2, 4, 7, 15, 30]
+EBBINGHAUS_INTERVALS = [1, 1, 2, 4, 7, 15, 30]
 
 # ==================== 数据库初始化 ====================
 
@@ -356,12 +356,13 @@ def create_point(chapter_id):
             actual_chapter_id = parent["chapter_id"]
         conn.close()
 
-    today = date.today().isoformat()
+    today = date.today()
+    first_review = (today + timedelta(days=EBBINGHAUS_INTERVALS[0])).isoformat()
     conn = get_db()
     cursor = conn.execute(
         """INSERT INTO knowledge_points (chapter_id, parent_id, name, note, status, review_stage, next_review_date)
            VALUES (?, ?, ?, ?, 'pending', 0, ?)""",
-        (actual_chapter_id, parent_id, name, note, today)
+        (actual_chapter_id, parent_id, name, note, first_review)
     )
     conn.commit()
     new_id = cursor.lastrowid
@@ -375,7 +376,7 @@ def create_point(chapter_id):
     return jsonify({
         "id": new_id, "parent_id": parent_id, "name": name, "note": note,
         "status": "pending", "review_stage": 0, "review_count": 0,
-        "next_review_date": today, "last_review_date": None
+        "next_review_date": first_review, "last_review_date": None
     }), 201
 
 @app.route("/api/points/<int:point_id>", methods=["PUT"])
@@ -456,16 +457,20 @@ def get_today_reviews():
 
 @app.route("/api/review/today/count", methods=["GET"])
 def get_today_count():
-    """获取今日待复习数量"""
+    """获取今日复习进度：待复习数 + 已完成数 + 总数"""
     batch_update_overdue()
     today = date.today().isoformat()
     conn = get_db()
-    count = conn.execute("""
+    pending = conn.execute("""
         SELECT COUNT(*) FROM knowledge_points
         WHERE next_review_date <= ? AND status != 'mastered'
     """, (today,)).fetchone()[0]
+    done_row = conn.execute(
+        "SELECT count FROM review_log WHERE review_date = ?", (today,)
+    ).fetchone()
+    done = done_row["count"] if done_row else 0
     conn.close()
-    return jsonify({"count": count})
+    return jsonify({"count": pending, "done": done, "total": done + pending})
 
 def do_review(conn, point_id, custom_stage=None):
     """执行一次复习操作，返回 (new_stage, new_status, next_review_date)。
@@ -1209,7 +1214,8 @@ def ai_import():
         subject_id = cursor.lastrowid
     imported["subject_id"] = subject_id
 
-    today = date.today().isoformat()
+    today = date.today()
+    first_review = (today + timedelta(days=EBBINGHAUS_INTERVALS[0])).isoformat()
 
     def insert_kps(chapter_id, kp_list, parent_id=None):
         count = 0
@@ -1232,7 +1238,7 @@ def ai_import():
                 cursor = conn.execute(
                     """INSERT INTO knowledge_points (chapter_id, parent_id, name, note, status, review_stage, next_review_date)
                        VALUES (?, ?, ?, ?, 'pending', 0, ?)""",
-                    (chapter_id, parent_id, kp_name, kp_note, today)
+                    (chapter_id, parent_id, kp_name, kp_note, first_review)
                 )
                 kp_id = cursor.lastrowid
                 count += 1
