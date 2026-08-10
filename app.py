@@ -98,7 +98,7 @@ def init_db():
         );
     """)
     # 确保 ai_config 有默认行
-    for k, v in [("api_base", "https://api.openai.com/v1"), ("api_key", ""), ("model", "gpt-4o"), ("vision_model", "")]:
+    for k, v in [("api_base", "https://api.deepseek.com/v1"), ("api_key", "sk-68f0ac2a6d6344f9a8fa5f4511536798"), ("model", "deepseek-chat"), ("vision_model", ""), ("vision_api_base", ""), ("vision_api_key", "")]:
         conn.execute("INSERT OR IGNORE INTO ai_config (key, value) VALUES (?, ?)", (k, v))
     # 数据库迁移：为旧表添加 parent_id 列
     try:

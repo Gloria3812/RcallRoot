@@ -1406,7 +1406,6 @@
                     <button onclick="switchAiTab('vision')" id="ai-tab-vision" class="active">拍照识题</button>
                     <button onclick="switchAiTab('text')" id="ai-tab-text">文字输题</button>
                     <button onclick="switchAiTab('recommend')" id="ai-tab-recommend">推荐</button>
-                    <button onclick="switchAiTab('settings')" id="ai-tab-settings">设置</button>
                 </div>
             </div>
             <div class="ai-inline-body">
@@ -1453,22 +1452,6 @@
                         分析中...
                     </div>
                     <div id="ai-recommend-result" class="mt-3"></div>
-                </div>
-                <!-- 设置 -->
-                <div id="ai-panel-settings" class="ai-sub-panel">
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-                        <div><label class="input-label">API Base URL</label><input id="ai-config-base" type="text" placeholder="https://api.openai.com/v1" class="input"></div>
-                        <div><label class="input-label">API Key</label><input id="ai-config-key" type="password" placeholder="sk-..." class="input"><p id="ai-key-hint" class="text-[10px] text-mist mt-1"></p></div>
-                        <div><label class="input-label">文本模型</label><input id="ai-config-model" type="text" placeholder="deepseek-chat" class="input"></div>
-                        <div><label class="input-label">视觉模型 ID</label><input id="ai-config-vision-model" type="text" placeholder="留空使用文本模型" class="input"></div>
-                        <div><label class="input-label">视觉 API Base URL</label><input id="ai-config-vision-base" type="text" placeholder="默认使用上方地址" class="input"></div>
-                        <div><label class="input-label">视觉 API Key</label><input id="ai-config-vision-key" type="password" placeholder="默认使用上方 Key" class="input"></div>
-                    </div>
-                    <div class="flex gap-2 mt-3">
-                        <button onclick="saveAiConfig()" class="btn btn-primary text-xs">保存</button>
-                        <button onclick="testAiConnection()" class="btn btn-ghost text-xs">测试连接</button>
-                    </div>
-                    <div id="ai-config-msg" class="text-xs mt-2"></div>
                 </div>
             </div>
             <!-- AI 结果预览 -->

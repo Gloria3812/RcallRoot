@@ -443,30 +443,42 @@ async function toggleNode(nodeId) {
         expandedNodeIds.add(nodeId);
     }
     if (currentSubjectId) {
-        // 保存：视口中心对应的 SVG 坐标 & 当前缩放
         const savedScale = MM.scale;
         const svgEl = MM.svg;
-        let svgCX = 600, svgCY = 200; // 默认值（viewBox 中心附近）
+        // 记录被点击节点在屏幕上的位置（重绘后用它反算 tx/ty）
+        let nodeScreenX = 0, nodeScreenY = 0;
         if (svgEl) {
-            const rect = svgEl.getBoundingClientRect();
-            const cx = rect.width / 2;   // 屏幕视口中心
-            const cy = rect.height / 2;
-            // 屏幕像素 → 当前缩放下的内部坐标
-            svgCX = (cx - MM.tx) / MM.scale;
-            svgCY = (cy - MM.ty) / MM.scale;
+            const nodeEl = svgEl.querySelector(`[data-id="${nodeId}"]`);
+            if (nodeEl) {
+                const nvbx = parseFloat(nodeEl.getAttribute('data-x'));
+                const nvby = parseFloat(nodeEl.getAttribute('data-y'));
+                const sw = svgEl.clientWidth;
+                const sh = svgEl.clientHeight;
+                const vbW = svgEl.viewBox.baseVal.width;
+                const vbH = svgEl.viewBox.baseVal.height;
+                // screen = vb * scale * (screen/viewBox_ratio) + tx
+                nodeScreenX = nvbx * savedScale * (sw / vbW) + MM.tx;
+                nodeScreenY = nvby * savedScale * (sh / vbH) + MM.ty;
+            }
         }
         await renderMindMap(currentSubjectId);
         stopInertia();
-        // 重绘后：让同一个 SVG 坐标仍在视口中心
         MM.scale = savedScale;
+        // 重绘后找到同一个节点，让它的屏幕位置不变
         requestAnimationFrame(() => {
             requestAnimationFrame(() => {
                 if (!MM.svg) return;
-                const rect = MM.svg.getBoundingClientRect();
-                const cx = rect.width / 2;
-                const cy = rect.height / 2;
-                MM.tx = cx - svgCX * savedScale;
-                MM.ty = cy - svgCY * savedScale;
+                const newNodeEl = MM.svg.querySelector(`[data-id="${nodeId}"]`);
+                if (!newNodeEl) return;
+                const nvbx = parseFloat(newNodeEl.getAttribute('data-x'));
+                const nvby = parseFloat(newNodeEl.getAttribute('data-y'));
+                const sw = MM.svg.clientWidth;
+                const sh = MM.svg.clientHeight;
+                const vbW = MM.svg.viewBox.baseVal.width;
+                const vbH = MM.svg.viewBox.baseVal.height;
+                // tx = screen - vb * scale * ratio （反转上面的公式）
+                MM.tx = nodeScreenX - nvbx * savedScale * (sw / vbW);
+                MM.ty = nodeScreenY - nvby * savedScale * (sh / vbH);
                 applyTransform();
             });
         });
@@ -1862,7 +1874,6 @@ function switchAiTab(tab) {
     if (btn) {
         btn.classList.add("active");
     }
-    if (tab === "settings") loadAiConfig();
 }
 
 // ==================== 图片上传 ====================
@@ -2273,91 +2284,6 @@ async function importAiResult() {
         }
     } catch (e) {
         status.innerHTML = `<span class="text-cinnabar">❌ 网络错误：${esc(e.message)}</span>`;
-    }
-}
-
-// ==================== AI 配置管理 ====================
-
-async function loadAiConfig() {
-    try {
-        const res = await fetch(API + "/ai/config");
-        const config = await res.json();
-        document.getElementById("ai-config-base").value = config.api_base || "";
-        document.getElementById("ai-config-key").value = config.api_key || "";
-        document.getElementById("ai-config-model").value = config.model || "";
-        document.getElementById("ai-config-vision-model").value = config.vision_model || "";
-        document.getElementById("ai-config-vision-base").value = config.vision_api_base || "";
-        document.getElementById("ai-config-vision-key").value = config.vision_api_key || "";
-        const hint = document.getElementById("ai-key-hint");
-        if (config.api_key_masked) {
-            hint.textContent = "当前: " + config.api_key_masked;
-        } else {
-            hint.textContent = "未配置";
-        }
-    } catch (e) { /* 静默 */ }
-}
-
-async function saveAiConfig() {
-    const api_base = document.getElementById("ai-config-base").value.trim();
-    const api_key = document.getElementById("ai-config-key").value.trim();
-    const model = document.getElementById("ai-config-model").value.trim();
-    const vision_model = document.getElementById("ai-config-vision-model").value.trim();
-    const vision_api_base = document.getElementById("ai-config-vision-base").value.trim();
-    const vision_api_key = document.getElementById("ai-config-vision-key").value.trim();
-    const msg = document.getElementById("ai-config-msg");
-
-    if (!api_key) { msg.innerHTML = '<span class="text-cinnabar">请输入 API Key</span>'; return; }
-
-    try {
-        const res = await fetch(API + "/ai/config", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ api_base, api_key, model, vision_model, vision_api_base, vision_api_key })
-        });
-        if (res.ok) {
-            msg.innerHTML = '<span class="text-pine">✅ 配置已保存</span>';
-            loadAiConfig();
-        } else {
-            msg.innerHTML = '<span class="text-cinnabar">保存失败</span>';
-        }
-    } catch (e) {
-        msg.innerHTML = `<span class="text-cinnabar">网络错误：${esc(e.message)}</span>`;
-    }
-}
-
-async function testAiConnection() {
-    const msg = document.getElementById("ai-config-msg");
-    msg.innerHTML = '<span class="text-graphite">⏳ 正在测试连接...</span>';
-
-    const api_base = document.getElementById("ai-config-base").value.trim();
-    const api_key = document.getElementById("ai-config-key").value.trim();
-    const model = document.getElementById("ai-config-model").value.trim();
-    const vision_model = document.getElementById("ai-config-vision-model").value.trim();
-    const vision_api_base = document.getElementById("ai-config-vision-base").value.trim();
-    const vision_api_key = document.getElementById("ai-config-vision-key").value.trim();
-
-    await fetch(API + "/ai/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_base, api_key, model, vision_model, vision_api_base, vision_api_key })
-    });
-
-    // 发送一个简单请求测试
-    try {
-        const res = await fetch(API + "/ai/analyze", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "text", content: "测试连接，请回复JSON：{\"subject\":\"测试\",\"chapters\":[]}" })
-        });
-        const data = await res.json();
-        if (data.success) {
-            msg.innerHTML = '<span class="text-pine">✅ 连接成功！API 配置正常</span>';
-            showToast("AI 连接测试通过");
-        } else {
-            msg.innerHTML = `<span class="text-cinnabar">❌ 连接失败：${esc(data.error)}</span>`;
-        }
-    } catch (e) {
-        msg.innerHTML = `<span class="text-cinnabar">❌ 网络错误：${esc(e.message)}</span>`;
     }
 }
 
