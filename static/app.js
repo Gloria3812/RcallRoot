@@ -618,11 +618,11 @@ async function renderMindMap(subjectId) {
 
     MM.subjectColor = subject.color;
 
-    // 获取每个章节的知识点树
-    for (const ch of chapters) {
+    // 获取每个章节的知识点树（并行请求，避免部署环境串行延迟）
+    await Promise.all(chapters.map(async (ch) => {
         const res = await fetch(API + "/chapters/" + ch.id + "/points");
         ch.pointTree = buildPointTree(await res.json());
-    }
+    }));
 
     // ---- 计算布局高度（折叠时只算章节自身） ----
     let totalContentH = 0;
