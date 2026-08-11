@@ -98,7 +98,7 @@ def init_db():
         );
     """)
     # 确保 ai_config 有默认行
-    for k, v in [("api_base", "https://api.deepseek.com/v1"), ("api_key", "sk-68f0ac2a6d6344f9a8fa5f4511536798"), ("model", "deepseek-chat"), ("vision_model", ""), ("vision_api_base", ""), ("vision_api_key", "")]:
+    for k, v in [("api_base", "https://api.deepseek.com/v1"), ("api_key", ""), ("model", "deepseek-chat"), ("vision_model", ""), ("vision_api_base", ""), ("vision_api_key", "")]:
         conn.execute("INSERT OR IGNORE INTO ai_config (key, value) VALUES (?, ?)", (k, v))
     # 数据库迁移：为旧表添加 parent_id 列
     try:
@@ -932,11 +932,19 @@ def delete_kp_link(link_id):
 # ==================== AI 配置 API ====================
 
 def get_ai_config():
-    """从数据库读取 AI 配置"""
+    """从数据库读取 AI 配置，环境变量优先（避免 Key 泄露在代码中）"""
     conn = get_db()
     rows = conn.execute("SELECT key, value FROM ai_config").fetchall()
     conn.close()
-    return {r["key"]: r["value"] for r in rows}
+    config = {r["key"]: r["value"] for r in rows}
+    # 环境变量覆盖（不落盘、不暴露）
+    if os.environ.get("DEEPSEEK_API_KEY"):
+        config["api_key"] = os.environ["DEEPSEEK_API_KEY"]
+    if os.environ.get("DEEPSEEK_API_BASE"):
+        config["api_base"] = os.environ["DEEPSEEK_API_BASE"]
+    if os.environ.get("DEEPSEEK_MODEL"):
+        config["model"] = os.environ["DEEPSEEK_MODEL"]
+    return config
 
 def call_ai_api(messages, max_tokens=2000, use_vision=False):
     """调用 OpenAI 兼容的 Chat Completions API。
