@@ -1014,6 +1014,7 @@ AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系�
 
 {
   "subject": "学科名称",
+  "answer": "针对输入内容的完整解答。如果是题目（填空题、选择题、问答题、计算题等），必须给出每道题的答案和解析；如果只是知识点描述不涉及具体题目，留空字符串",
   "chapters": [
     {
       "name": "章节/模块名称",
@@ -1022,7 +1023,12 @@ AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系�
           "name": "知识点名称",
           "note": "1-2句话简短说明",
           "children": [
-            {"name": "子知识点", "note": "简短说明"}
+            {
+              "name": "子知识点", "note": "简短说明",
+              "children": [
+                {"name": "题型/考点", "note": "简短说明"}
+              ]
+            }
           ]
         }
       ]
@@ -1040,26 +1046,57 @@ AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系�
 
 
 def build_knowledge_context():
-    """构建现有知识库的文本摘要，供 AI 参考"""
+    """构建现有知识库的树形摘要，展示完整层级结构供 AI 理解"""
     conn = get_db()
     subjects = conn.execute("SELECT id, name FROM subjects").fetchall()
     if not subjects:
         conn.close()
         return ""
 
-    lines = ["【当前知识库已有内容——请在此基础上补充，不要重复已有知识点】"]
+    lines = []
+    lines.append("═══════════════════════════════════════")
+    lines.append("【用户现有知识库骨架 —— 请仔细阅读】")
+    lines.append("═══════════════════════════════════════")
+    lines.append("以下是用户已经建立的知识体系结构。你的任务是：")
+    lines.append("1. 先理解这个知识树的逻辑架构（学科→章节→知识点→子知识点→考点/题型）")
+    lines.append("2. 判断新内容是否属于已有的某个章节/知识点")
+    lines.append("3. 如果新内容是已有知识点的延伸，请将其作为该知识点的子节点")
+    lines.append("4. 如果新内容是全新的，请归入最相关的已有章节")
+    lines.append("5. 只有完全不相关的主题才创建新章节")
+    lines.append("6. 绝对不要创建与已有知识点同名或同义的新节点")
+    lines.append("")
+
     for s in subjects:
-        lines.append(f"\n学科：{s['name']}")
+        lines.append(f"▎学科：{s['name']}")
         chapters = conn.execute(
             "SELECT id, name FROM chapters WHERE subject_id = ? ORDER BY id", (s["id"],)
         ).fetchall()
         for ch in chapters:
-            kps = conn.execute(
-                "SELECT name FROM knowledge_points WHERE chapter_id = ? AND parent_id IS NULL ORDER BY id",
-                (ch["id"],)
-            ).fetchall()
-            kp_names = [kp["name"] for kp in kps]
-            lines.append(f"  📁 {ch['name']}: {', '.join(kp_names)}" if kp_names else f"  📁 {ch['name']}: (空)")
+            lines.append(f"  ▎章节：{ch['name']}")
+            # 递归构建知识点树
+            def build_kp_tree(parent_id, indent):
+                result = []
+                if parent_id is None:
+                    kps = conn.execute(
+                        "SELECT id, name, note FROM knowledge_points WHERE chapter_id=? AND parent_id IS NULL ORDER BY id",
+                        (ch["id"],)
+                    ).fetchall()
+                else:
+                    kps = conn.execute(
+                        "SELECT id, name, note FROM knowledge_points WHERE chapter_id=? AND parent_id=? ORDER BY id",
+                        (ch["id"], parent_id)
+                    ).fetchall()
+                for kp in kps:
+                    note_suffix = f" — {kp['note']}" if kp['note'] else ""
+                    result.append(f"{indent}    ├ {kp['name']}{note_suffix}")
+                    # 递归子知识点
+                    result.extend(build_kp_tree(kp["id"], indent + "    │"))
+                return result
+            kp_lines = build_kp_tree(None, "   ")
+            if kp_lines:
+                lines.extend(kp_lines)
+            else:
+                lines.append("     (暂无知识点)")
     conn.close()
     return "\n".join(lines)
 
@@ -1081,7 +1118,7 @@ def ai_analyze():
     if with_context:
         ctx = build_knowledge_context()
         if ctx:
-            system_prompt = AI_ANALYZE_PROMPT + "\n\n" + ctx + "\n\n请确保新增的知识点不与上述已有内容重复，只返回新增或补充的部分。"
+            system_prompt = AI_ANALYZE_PROMPT + "\n\n" + ctx + "\n\n---\n以上是用户现有的知识树。你的任务：\n1. 先判断新内容与已有知识点的语义关系（是否是其子类型、应用场景、题型变体、补充说明等）\n2. 如果新内容是已有知识点的延伸，必须将其作为该知识点的 children 子节点，不要新建平级知识点\n3. 例如：已有「语法」，新内容是「语法填空」→ 应作为「语法」的子节点，而非新建一个「语法填空」知识点\n4. 例如：已有「集合的概念」，新内容是「集合的表示方法补充」→ 应作为「集合的概念」的子节点\n5. 只有与已有内容完全无关的新主题，才创建新的平级知识点或章节\n6. 绝对不要创建与已有知识点同名或同义的节点"
 
     try:
         if analyze_type == "image":
@@ -1100,7 +1137,7 @@ def ai_analyze():
                 "content": system_prompt + "\n\n请分析以下内容：\n" + content
             }]
 
-        result_text = call_ai_api(messages, max_tokens=3000, use_vision=(analyze_type == "image"))
+        result_text = call_ai_api(messages, max_tokens=4000, use_vision=(analyze_type == "image"))
 
         # 尝试从返回文本中提取 JSON
         json_start = result_text.find("{")

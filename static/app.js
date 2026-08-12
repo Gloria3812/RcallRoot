@@ -544,7 +544,7 @@ function renderTree(g, nodes, level, startY, pRightX, pCenterY, catColor) {
     let y = startY;
     const x = getLevelX(level);
     // 使用分类颜色作为子节点的连线色
-    const lineColor = "#e2e8f0";
+    const lineColor = catColor ? catColor.border : "#e2e8f0";
 
     for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
@@ -739,7 +739,7 @@ async function renderMindMap(subjectId) {
         g.appendChild(groupBg);
 
         // ---- 连线：根节点 → 章节（正交） ----
-        drawOrthogonalLine(g, subjectX + MM.nw, subjectY + MM.nh / 2, chX, chY + MM.nh / 2, "#cbd5e1");
+        drawOrthogonalLine(g, subjectX + MM.nw, subjectY + MM.nh / 2, chX, chY + MM.nh / 2, catColor.border);
 
         // ---- 章节节点（分类彩色卡片） ----
         const chNodeGroup = makeNode(g, chX, chY, MM.nw, MM.nh, ch.name, catColor.bg, catColor.text, catColor.border, "chapter", ch.id);
@@ -2043,6 +2043,16 @@ function _renderAiTree() {
     const allChapterNames = chapters.map(c => c.name);
 
     let html = `<p style="font-weight:590;color:#1D1D1F;margin-bottom:8px;font-size:13px;">${esc(subject)}</p>`;
+
+    // 答案框
+    const answer = data.answer || "";
+    console.log("DEBUG answer:", JSON.stringify(answer));
+    if (answer.trim()) {
+        html += `<div class="ai-answer-box">
+            <div class="ai-answer-label">📝 答案</div>
+            <div class="ai-answer-content">${esc(answer)}</div>
+        </div>`;
+    }
 
     chapters.forEach((ch, ci) => {
         html += `<div class="mb-3" data-chapter-idx="${ci}">`;
