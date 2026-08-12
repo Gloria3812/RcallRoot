@@ -11,31 +11,7 @@
     <meta property="og:url" content="https://recallroot-production.up.railway.app">
     <meta property="og:site_name" content="RecallRoot">
     <meta name="twitter:card" content="summary">
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        canvas: '#FAFAF8',
-                        ink: '#1D1D1F',
-                        pine: '#3D6B4F',
-                        stone: '#F2F1ED',
-                        mist: '#86868B',
-                        fog: '#E5E2DD',
-                        signal: '#D94E3C',
-                        amber: '#E8B34B',
-                        lamplight: '#E8B34B',
-                        cinnabar: '#D94E3C',
-                        graphite: '#86868B',
-                    },
-                    fontFamily: {
-                        sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Display"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
-                    },
-                }
-            }
-        }
-    </script>
+    <link rel="stylesheet" href="/static/tailwind.min.css">
     <style>
         /* ========== 基础 ========== */
         * { box-sizing: border-box; }
@@ -1438,6 +1414,7 @@
                                 <svg class="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#E5E2DD" stroke-width="3"/><path d="M12 2a10 10 0 0 1 10 10" stroke="#3D6B4F" stroke-width="3" stroke-linecap="round"/></svg>
                                 识别中...
                             </div>
+                            <div id="ai-vision-result" class="text-xs mt-2"></div>
                         </div>
                     </div>
                 </div>
@@ -1449,6 +1426,7 @@
                         <svg class="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#E5E2DD" stroke-width="3"/><path d="M12 2a10 10 0 0 1 10 10" stroke="#3D6B4F" stroke-width="3" stroke-linecap="round"/></svg>
                         分析中...
                     </div>
+                    <div id="ai-text-result" class="text-xs mt-2"></div>
                 </div>
                 <!-- 推荐 -->
                 <div id="ai-panel-recommend" class="ai-sub-panel">
