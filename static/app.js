@@ -11,17 +11,155 @@ let currentSubjectId = null;   // 当前选中的学科 ID
 let currentChapterId = null;   // 当前添加知识点时使用的章节 ID
 let expandedNodeIds = new Set(); // 记录已展开的章节/知识点 ID
 
+// ==================== 登录 / 用户 ====================
+const _origFetch = window.fetch;
+
+// 全局拦截：任何 API 返回 401（未登录）时，自动弹出登录框
+window.fetch = async function (...args) {
+    const resp = await _origFetch(...args);
+    if (resp.status === 401) {
+        const ct = resp.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+            try {
+                const body = await resp.clone().json();
+                if (body && body.code === "unauthorized") {
+                    showLogin();
+                }
+            } catch (e) { /* 忽略 */ }
+        }
+    }
+    return resp;
+};
+
+let currentUser = null;   // 当前登录用户 { id, account, nickname }
+let authMode = "login";   // 'login' | 'register'
+
+function setUser(user) {
+    currentUser = user;
+    const navUser = document.getElementById("nav-user");
+    const avatar = document.getElementById("nav-user-avatar");
+    const nameEl = document.getElementById("nav-user-name");
+    if (user) {
+        const display = user.nickname || user.account || "用户";
+        navUser.classList.remove("hidden");
+        avatar.textContent = (display[0] || "🌱").toUpperCase();
+        nameEl.textContent = display;
+        nameEl.title = user.account || "";
+    } else {
+        navUser.classList.add("hidden");
+    }
+}
+
+function showLogin() {
+    currentUser = null;
+    document.getElementById("auth-overlay").classList.remove("hidden");
+    document.getElementById("auth-error").textContent = "";
+    document.getElementById("nav-user").classList.add("hidden");
+}
+
+function hideLogin() {
+    document.getElementById("auth-overlay").classList.add("hidden");
+}
+
+function switchAuthMode(mode) {
+    authMode = mode;
+    const isLogin = mode === "login";
+    document.getElementById("auth-tab-login").classList.toggle("active", isLogin);
+    document.getElementById("auth-tab-register").classList.toggle("active", !isLogin);
+    document.getElementById("auth-nickname-field").style.display = isLogin ? "none" : "block";
+    document.getElementById("auth-remember-field").style.display = isLogin ? "flex" : "none";
+    document.getElementById("auth-submit").textContent = isLogin ? "登录" : "注册";
+    document.getElementById("auth-error").textContent = "";
+}
+
+async function submitAuth() {
+    const account = document.getElementById("auth-account").value.trim();
+    const password = document.getElementById("auth-password").value;
+    const errEl = document.getElementById("auth-error");
+    errEl.textContent = "";
+    if (!account || !password) {
+        errEl.textContent = "请填写账号和密码";
+        return;
+    }
+    const btn = document.getElementById("auth-submit");
+    btn.disabled = true;
+
+    const payload = { account, password };
+    const url = authMode === "login" ? API + "/auth/login" : API + "/auth/register";
+    if (authMode === "login") {
+        payload.remember = document.getElementById("auth-remember").checked;
+    } else {
+        payload.nickname = document.getElementById("auth-nickname").value.trim();
+    }
+
+    try {
+        const resp = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            errEl.textContent = data.error || "操作失败，请重试";
+            return;
+        }
+        setUser(data);
+        hideLogin();
+        loadSubjects();
+        loadReviewBadge();
+        loadErrorBadge();
+        loadThinkingSetting();
+        showToast(authMode === "login" ? "欢迎回来" : "注册成功，欢迎使用");
+    } catch (e) {
+        errEl.textContent = "网络错误，请重试";
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function doLogout() {
+    try {
+        await fetch(API + "/auth/logout", { method: "POST" });
+    } catch (e) { /* 忽略 */ }
+    currentUser = null;
+    document.getElementById("subject-list").innerHTML = '<p class="text-mist text-sm">暂无学科</p>';
+    showLogin();
+    showToast("已退出登录");
+}
+
+// 登录框内回车提交
+["auth-account", "auth-password", "auth-nickname"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") submitAuth(); });
+});
+
+// 启动：先确认登录状态，再决定显示登录框还是加载数据
+async function boot() {
+    try {
+        const resp = await _origFetch(API + "/auth/me");
+        if (resp.status === 401) {
+            showLogin();
+            return;
+        }
+        const user = await resp.json();
+        setUser(user);
+        hideLogin();
+        loadSubjects();
+        loadReviewBadge();
+        loadErrorBadge();
+        loadThinkingSetting();
+    } catch (e) {
+        showLogin();
+    }
+}
+
 // ==================== 初始化 ====================
 document.addEventListener("DOMContentLoaded", () => {
     // 注入兜底规则：确保 hidden 类绝对生效（Tailwind CDN 加载时序不可控时仍然可靠）
     const fixStyle = document.createElement("style");
     fixStyle.textContent = ".hidden{display:none!important}";
     document.head.appendChild(fixStyle);
-    // HTML 已预设知识树为激活态，直接加载数据，不调 switchTab 避免闪烁
-    loadSubjects();
-    loadReviewBadge();
-    loadErrorBadge();
-    loadThinkingSetting();
+    boot();
     // 窗口大小改变时重算
     window.addEventListener("resize", () => {
         const activeNav = document.querySelector(".nav-tab.active");
