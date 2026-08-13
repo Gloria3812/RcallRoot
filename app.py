@@ -98,7 +98,7 @@ def init_db():
         );
     """)
     # 确保 ai_config 有默认行
-    for k, v in [("api_base", "https://api.deepseek.com/v1"), ("api_key", ""), ("model", "deepseek-chat"), ("vision_model", ""), ("vision_api_base", ""), ("vision_api_key", "")]:
+    for k, v in [("api_base", "https://api.deepseek.com/v1"), ("api_key", ""), ("model", "deepseek-chat"), ("vision_model", ""), ("vision_api_base", ""), ("vision_api_key", ""), ("vision_thinking", "enabled")]:
         conn.execute("INSERT OR IGNORE INTO ai_config (key, value) VALUES (?, ?)", (k, v))
     # 数据库迁移：为旧表添加 parent_id 列
     try:
@@ -970,16 +970,64 @@ def call_ai_api(messages, max_tokens=2000, use_vision=False):
         "max_tokens": max_tokens,
         "temperature": 0.7
     }
+    # GLM 推理模型支持思考开关（用户可配置，默认开启保证识题质量）
+    if use_vision and model.startswith("glm"):
+        payload["thinking"] = {"type": config.get("vision_thinking", "enabled")}
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}"
     }
 
-    resp = requests.post(url, json=payload, headers=headers, timeout=90)
+    resp = requests.post(url, json=payload, headers=headers, timeout=180 if use_vision else 90)
     if not resp.ok:
         raise Exception(f"AI API 错误 {resp.status_code}: {resp.text[:300]}")
     data = resp.json()
     return data["choices"][0]["message"]["content"]
+
+
+def safe_json_loads(text):
+    """解析 AI 返回的 JSON。容错处理两类问题：
+    1. 字符串值内的裸控制字符（换行、制表符等）
+    2. 非法反斜杠转义（模型混入 LaTeX 公式如 \\sqrt、\\frac 时）"""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # 逐字符扫描：仅处理「字符串值内部」的裸控制字符和非法反斜杠，
+    # 不破坏结构间空白和已转义序列
+    out = []
+    in_str = False
+    escaped = False
+    esc_map = {"\n": "n", "\r": "r", "\t": "t"}
+    for ch in text:
+        if in_str:
+            if escaped:
+                # JSON 里只有 \" 和 \\ 是可靠合法的转义，其余（LaTeX 等）按字面量反斜杠处理
+                if ch in ('"', "\\"):
+                    out.append("\\" + ch)
+                else:
+                    out.append("\\\\" + ch)
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ord(ch) < 0x20:
+                if ch in esc_map:
+                    out.append("\\" + esc_map[ch])
+                else:
+                    out.append("\\u%04x" % ord(ch))
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    if escaped:  # 字符串末尾残留的裸反斜杠
+        out.append("\\\\")
+    return json.loads("".join(out))
 
 
 @app.route("/api/ai/config", methods=["GET"])
@@ -996,7 +1044,7 @@ def save_ai_config():
     """保存 AI 配置"""
     data = request.get_json()
     conn = get_db()
-    for field in ["api_base", "api_key", "model", "vision_model", "vision_api_base", "vision_api_key"]:
+    for field in ["api_base", "api_key", "model", "vision_model", "vision_api_base", "vision_api_key", "vision_thinking"]:
         if field in data:
             conn.execute(
                 "INSERT OR REPLACE INTO ai_config (key, value) VALUES (?, ?)",
@@ -1014,7 +1062,6 @@ AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系�
 
 {
   "subject": "学科名称",
-  "answer": "针对输入内容的完整解答。如果是题目（填空题、选择题、问答题、计算题等），必须给出每道题的答案和解析；如果只是知识点描述不涉及具体题目，留空字符串",
   "chapters": [
     {
       "name": "章节/模块名称",
@@ -1042,7 +1089,8 @@ AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系�
 3. 如果内容涉及多个相关学科，分学科返回
 4. 知识点层级最多3层（知识点→子知识点→题型/考点）
 5. 每个知识点附带1-2句简短说明，帮助理解
-6. 只返回JSON，不要有其他文字"""
+6. 知识点说明用纯文本中文，禁止使用 LaTeX 公式、反斜杠或特殊符号（数学式用文字描述，如"2的平方根"而非"\sqrt{2}"）
+7. 只返回JSON，不要有其他文字"""
 
 
 def build_knowledge_context():
@@ -1145,7 +1193,7 @@ def ai_analyze():
         if json_start == -1:
             return jsonify({"error": "AI 返回格式异常，请重试", "raw": result_text[:500]}), 500
 
-        parsed = json.loads(result_text[json_start:json_end])
+        parsed = safe_json_loads(result_text[json_start:json_end])
         return jsonify({"success": True, "result": parsed})
 
     except ValueError as e:
@@ -1225,7 +1273,7 @@ def ai_recommend():
         json_end = result_text.rfind("}") + 1
         if json_start == -1:
             return jsonify({"error": "AI 返回格式异常", "raw": result_text[:300]}), 500
-        parsed = json.loads(result_text[json_start:json_end])
+        parsed = safe_json_loads(result_text[json_start:json_end])
         return jsonify({"success": True, "result": parsed})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

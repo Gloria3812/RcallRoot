@@ -21,6 +21,7 @@ document.addEventListener("DOMContentLoaded", () => {
     loadSubjects();
     loadReviewBadge();
     loadErrorBadge();
+    loadThinkingSetting();
     // 窗口大小改变时重算
     window.addEventListener("resize", () => {
         const activeNav = document.querySelector(".nav-tab.active");
@@ -247,15 +248,12 @@ async function loadChapters(subjectId) {
         container.innerHTML = '<p style="color:#86868B;font-size:11px;margin:0 0 0 20px;">暂无章节</p>';
     } else {
         container.innerHTML = chapters.map(ch => `
-            <div style="display:flex;align-items:center;gap:8px;padding:5px 0 5px 20px;font-size:13px;color:#1D1D1F;cursor:default;border-radius:6px;transition:background 0.15s;"
+            <div data-chapter-id="${ch.id}" data-chapter-name="${escAttr(ch.name)}"
+                style="display:flex;align-items:center;gap:8px;padding:5px 0 5px 20px;font-size:13px;color:#1D1D1F;cursor:default;border-radius:6px;transition:background 0.15s;"
                 onmouseenter="this.style.background='#F2F1ED'" onmouseleave="this.style.background='transparent'">
                 <span style="width:5px;height:5px;border-radius:50%;background:#C4B99A;flex-shrink:0;"></span>
                 <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.name)}</span>
                 <span style="font-size:10px;color:#86868B;flex-shrink:0;">${ch.kp_count}</span>
-                <button onclick="event.stopPropagation(); confirmDeleteChapter(${subjectId}, ${ch.id}, '${esc(ch.name)}')"
-                    style="background:none;border:none;color:#86868B;cursor:pointer;font-size:12px;padding:0 2px;opacity:0;transition:opacity 0.15s;line-height:1;"
-                    onmouseenter="this.style.opacity='1'" onmouseleave="this.style.opacity='0'"
-                    title="删除章节">×</button>
             </div>
         `).join("");
     }
@@ -314,9 +312,9 @@ async function refreshChapterSheet() {
         listEl.innerHTML = '<p style="color:#86868B;font-size:13px;text-align:center;padding:20px;">暂无章节</p>';
     } else {
         listEl.innerHTML = chapters.map(ch => `
-            <div class="sheet-chapter-row">
+            <div class="sheet-chapter-row" data-chapter-id="${ch.id}" data-chapter-name="${escAttr(ch.name)}">
                 <span class="sheet-chapter-dot"></span>
-                <span>${esc(ch.name)}</span>
+                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.name)}</span>
                 <span class="sheet-chapter-count">${ch.kp_count}个知识点</span>
             </div>
         `).join("");
@@ -400,6 +398,36 @@ function confirmDeletePoint(pointId, name, subjectId, chapterId) {
     document.getElementById("confirm-msg").textContent = `确定删除知识点「${name}」吗？`;
     document.getElementById("confirm-btn").onclick = () => deletePoint(pointId);
     showModal("modal-confirm");
+}
+
+async function renameChapter(chapterId) {
+    const oldName = ctxTarget ? ctxTarget.name : "";
+    const newName = prompt("重命名章节：", oldName);
+    if (!newName || !newName.trim() || newName.trim() === oldName) return;
+    const res = await fetch(API + "/chapters/" + chapterId, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newName.trim() })
+    });
+    if (!res.ok) { showToast("重命名失败"); return; }
+    showToast("已重命名");
+    await loadSubjects();
+    if (currentSubjectId) renderMindMap(currentSubjectId);
+}
+
+async function renamePoint(pointId) {
+    const oldName = ctxTarget ? ctxTarget.name : "";
+    const newName = prompt("重命名知识点：", oldName);
+    if (!newName || !newName.trim() || newName.trim() === oldName) return;
+    const res = await fetch(API + "/points/" + pointId, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newName.trim() })
+    });
+    if (!res.ok) { showToast("重命名失败"); return; }
+    showToast("已重命名");
+    await loadSubjects();
+    if (currentSubjectId) renderMindMap(currentSubjectId);
 }
 
 // ==================== 思维导图渲染（对称居中布局） ====================
@@ -770,6 +798,7 @@ function makeNode(g, x, y, w, h, label, fill, textColor, stroke, type, id) {
     group.setAttribute("class", "mm-node");
     group.setAttribute("data-type", type);
     group.setAttribute("data-id", id);
+    group.setAttribute("data-name", label);
     group.setAttribute("data-x", x);
     group.setAttribute("data-y", y);
     group.style.cursor = "pointer";
@@ -828,6 +857,14 @@ function makeNode(g, x, y, w, h, label, fill, textColor, stroke, type, id) {
             if (hasKids) { toggleNode("ch_" + id); }
             else { showAddPoint(currentSubjectId, id); }
         }
+    });
+
+    // 右键（桌面端）弹出操作菜单
+    group.addEventListener("contextmenu", (e) => {
+        if (type === "subject") return; // 学科根节点不提供右键菜单
+        e.preventDefault();
+        e.stopPropagation();
+        showNodeContextMenu(type, id, label, e.clientX, e.clientY);
     });
 
     g.appendChild(group);
@@ -904,6 +941,8 @@ function setupMindMapEvents() {
     let inertiaRaf = null;
     let touchStartOnNode = false;  // 落点是否在节点/按钮上
     let touchHasMoved = false;    // 本轮触摸是否有明显位移
+    let longPressTimer = null;    // 长按定时器
+    let longPressFired = false;   // 本轮是否已触发长按菜单
 
     function stopInertia() {
         if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = null; }
@@ -930,6 +969,7 @@ function setupMindMapEvents() {
         stopInertia();
         pinchBase = null;
         touchHasMoved = false;
+        longPressFired = false;
         // 记录落点是否在可交互元素上
         touchStartOnNode = !!(e.target.closest("g[data-id]") || e.target.closest(".mm-expand-toggle"));
 
@@ -938,7 +978,24 @@ function setupMindMapEvents() {
             MM.px = e.touches[0].clientX; MM.py = e.touches[0].clientY;
             MM.startX = e.touches[0].clientX; MM.startY = e.touches[0].clientY; // 用于判断阈值
             panVX = 0; panVY = 0; panLastT = Date.now();
+
+            // 长按检测：落在章节/知识点节点上，600ms 未移动则弹出菜单
+            const nodeEl = e.target.closest("g[data-type]");
+            if (nodeEl && nodeEl.getAttribute("data-type") !== "subject") {
+                const nodeType = nodeEl.getAttribute("data-type");
+                const nodeId = nodeEl.getAttribute("data-id");
+                const nodeName = nodeEl.getAttribute("data-name") || "";
+                const startX = e.touches[0].clientX;
+                const startY = e.touches[0].clientY;
+                clearTimeout(longPressTimer);
+                longPressTimer = setTimeout(() => {
+                    if (touchHasMoved) return;
+                    longPressFired = true;
+                    showNodeContextMenu(nodeType, nodeId, nodeName, startX, startY);
+                }, 600);
+            }
         } else if (e.touches.length === 2) {
+            clearTimeout(longPressTimer);
             MM.panning = false;
             const dx = e.touches[0].clientX - e.touches[1].clientX;
             const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -959,6 +1016,7 @@ function setupMindMapEvents() {
             // 超过阈值：正式进入拖拽模式，阻止节点点击
             if (!touchHasMoved && (Math.abs(totalDx) > DRAG_THRESHOLD || Math.abs(totalDy) > DRAG_THRESHOLD)) {
                 touchHasMoved = true;
+                clearTimeout(longPressTimer); // 已开始移动，取消长按
             }
             if (touchHasMoved) {
                 MM.tx += dx; MM.ty += dy;
@@ -991,6 +1049,20 @@ function setupMindMapEvents() {
 
     svg.addEventListener("touchend", (e) => {
         pinchBase = null;
+        clearTimeout(longPressTimer);
+        // 长按已弹出菜单：阻止随后的 click，避免又触发节点交互
+        if (longPressFired) {
+            longPressFired = false;
+            MM.panning = false;
+            const preventClick = (ev) => {
+                ev.stopPropagation();
+                ev.preventDefault();
+                svg.removeEventListener("click", preventClick, true);
+            };
+            svg.addEventListener("click", preventClick, true);
+            setTimeout(() => svg.removeEventListener("click", preventClick, true), 120);
+            return;
+        }
         if (!MM.panning) return;
         MM.panning = false;
         // 如果落在节点上且没有明显移动 → 让 click 事件自然触发（节点交互）
@@ -1157,6 +1229,112 @@ function hideNodePopup() {
     document.getElementById("node-popup").classList.add("hidden");
 }
 
+// ==================== 节点右键/长按菜单 ====================
+
+let ctxTarget = null; // { type, id, name }
+
+function hideNodeContextMenu() {
+    const menu = document.getElementById("node-context-menu");
+    if (menu) menu.classList.add("hidden");
+}
+
+function showNodeContextMenu(type, id, name, clientX, clientY) {
+    hideNodePopup();
+    const menu = document.getElementById("node-context-menu");
+    if (!menu) return;
+    ctxTarget = { type, id, name };
+    menu.innerHTML = "";
+
+    const addBtn = (html, danger, onClick) => {
+        const b = document.createElement("button");
+        b.innerHTML = html;
+        if (danger) b.classList.add("ctx-danger");
+        b.addEventListener("click", (e) => { e.stopPropagation(); hideNodeContextMenu(); onClick(); });
+        menu.appendChild(b);
+    };
+    const divider = () => {
+        const d = document.createElement("div");
+        d.className = "ctx-divider";
+        menu.appendChild(d);
+    };
+
+    if (type === "chapter") {
+        addBtn("➕ 添加知识点", false, () => showAddPoint(currentSubjectId, id));
+        addBtn("📋 重命名", false, () => renameChapter(id));
+        divider();
+        addBtn("🗑️ 删除章节", true, () => confirmDeleteChapter(currentSubjectId, id, name));
+    } else { // kp
+        addBtn("➕ 添加子节点", false, () => showAddSubPoint(currentSubjectId, id));
+        addBtn("📝 错题", false, () => openErrorNotes(id, name));
+        addBtn("🔗 关联", false, () => openKpLinks(id, name));
+        addBtn("📋 重命名", false, () => renamePoint(id));
+        divider();
+        addBtn("🗑️ 删除知识点", true, () => confirmDeletePoint(id, name, currentSubjectId, 0));
+    }
+
+    // 定位到视口内（fixed 定位，兼容导图节点与学科栏章节行）
+    const menuW = menu.offsetWidth || 150;
+    const menuH = menu.offsetHeight || 200;
+    menu.style.left = Math.min(clientX + 6, window.innerWidth - menuW - 12) + "px";
+    menu.style.top = Math.min(clientY + 6, window.innerHeight - menuH - 12) + "px";
+    menu.classList.remove("hidden");
+}
+
+// 点击空白处关闭右键菜单
+document.addEventListener("click", (e) => {
+    const menu = document.getElementById("node-context-menu");
+    if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target)) {
+        hideNodeContextMenu();
+    }
+});
+document.addEventListener("contextmenu", (e) => {
+    const menu = document.getElementById("node-context-menu");
+    if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target)) {
+        hideNodeContextMenu();
+    }
+});
+
+// ==================== 学科栏章节行：右键/长按菜单 ====================
+// 章节行现在不带垃圾桶图标，改为右键（桌面）或长按（移动）弹出菜单
+let chapterPressTimer = null;
+let chapterPressFired = false;
+
+function chapterRowFromEvent(e) {
+    const el = e.target.closest("[data-chapter-id]");
+    if (!el) return null;
+    return { id: el.getAttribute("data-chapter-id"), name: el.getAttribute("data-chapter-name") || "" };
+}
+
+document.addEventListener("contextmenu", (e) => {
+    const row = chapterRowFromEvent(e);
+    if (!row) return;
+    e.preventDefault();
+    showNodeContextMenu("chapter", row.id, row.name, e.clientX, e.clientY);
+});
+
+document.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) return;
+    const row = chapterRowFromEvent(e);
+    if (!row) return;
+    chapterPressFired = false;
+    const sx = e.touches[0].clientX, sy = e.touches[0].clientY;
+    const rowId = row.id, rowName = row.name;
+    clearTimeout(chapterPressTimer);
+    chapterPressTimer = setTimeout(() => {
+        chapterPressFired = true;
+        showNodeContextMenu("chapter", rowId, rowName, sx, sy);
+    }, 600);
+}, { passive: true });
+
+document.addEventListener("touchmove", (e) => {
+    if (chapterPressTimer) { clearTimeout(chapterPressTimer); chapterPressTimer = null; }
+}, { passive: true });
+
+document.addEventListener("touchend", () => {
+    clearTimeout(chapterPressTimer);
+    chapterPressTimer = null;
+});
+
 // ==================== 错题本 ====================
 
 let currentErrorKpId = null;
@@ -1201,16 +1379,18 @@ async function addErrorNote() {
     const answer = document.getElementById("input-error-answer").value.trim();
     const note = document.getElementById("input-error-note").value.trim();
 
-    await fetch(API + "/points/" + currentErrorKpId + "/errors", {
+    const res = await fetch(API + "/points/" + currentErrorKpId + "/errors", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, answer, note })
     });
-    document.getElementById("input-error-question").value = "";
-    document.getElementById("input-error-answer").value = "";
-    document.getElementById("input-error-note").value = "";
+    if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast("添加失败：" + (data.error || "请重试"));
+        return;
+    }
+    closeModal("modal-error");
     showToast("错题已添加");
-    await loadErrorNotes();
     await loadErrorBadge();
 }
 
@@ -1876,6 +2056,34 @@ function switchAiTab(tab) {
     }
 }
 
+// ==================== 深度思考开关 ====================
+
+async function loadThinkingSetting() {
+    try {
+        const res = await fetch(API + "/ai/config");
+        const cfg = await res.json();
+        const toggle = document.getElementById("ai-thinking-toggle");
+        if (toggle) toggle.checked = cfg.vision_thinking !== "disabled";
+    } catch (e) {
+        // 读取失败保持默认（开启）
+    }
+}
+
+async function toggleThinking() {
+    const toggle = document.getElementById("ai-thinking-toggle");
+    const val = toggle.checked ? "enabled" : "disabled";
+    try {
+        await fetch(API + "/ai/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ vision_thinking: val })
+        });
+        showToast(toggle.checked ? "已开启深度思考" : "已关闭深度思考（更快）");
+    } catch (e) {
+        showToast("保存失败：" + e.message);
+    }
+}
+
 // ==================== 图片上传 ====================
 
 function handleAiFile(event) {
@@ -1893,10 +2101,31 @@ function handleAiDrop(event) {
     readAiImage(file);
 }
 
-function readAiImage(file) {
-    const reader = new FileReader();
-    reader.onload = () => {
-        const dataUrl = reader.result;
+function compressImage(file, maxSize = 1600, quality = 0.85) {
+    // 用 Canvas 把图片缩放到最长边 maxSize 内，转成 JPEG，大幅减小体积
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => {
+            URL.revokeObjectURL(url);
+            const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+            const w = Math.round(img.width * scale);
+            const h = Math.round(img.height * scale);
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("图片解码失败")); };
+        img.src = url;
+    });
+}
+
+async function readAiImage(file) {
+    try {
+        const dataUrl = await compressImage(file);
         const comma = dataUrl.indexOf(",");
         const mime = dataUrl.substring(5, comma);
         const base64 = dataUrl.substring(comma + 1);
@@ -1907,10 +2136,12 @@ function readAiImage(file) {
         preview.classList.remove("hidden");
         document.getElementById("upload-zone").classList.add("hidden");
         document.getElementById("ai-clear-img").classList.remove("hidden");
+        const kb = (base64.length * 3 / 4 / 1024).toFixed(0);
         document.getElementById("ai-vision-result").innerHTML =
-            `<span class="text-pine">✓ 图片已就绪</span>（${(file.size / 1024).toFixed(1)} KB），点击「开始分析」`;
-    };
-    reader.readAsDataURL(file);
+            `<span class="text-pine">✓ 图片已就绪</span>（压缩后约 ${kb} KB），点击「开始分析」`;
+    } catch (e) {
+        showToast("图片处理失败：" + e.message);
+    }
 }
 
 function clearAiImage() {
@@ -2043,16 +2274,6 @@ function _renderAiTree() {
     const allChapterNames = chapters.map(c => c.name);
 
     let html = `<p style="font-weight:590;color:#1D1D1F;margin-bottom:8px;font-size:13px;">${esc(subject)}</p>`;
-
-    // 答案框
-    const answer = data.answer || "";
-    console.log("DEBUG answer:", JSON.stringify(answer));
-    if (answer.trim()) {
-        html += `<div class="ai-answer-box">
-            <div class="ai-answer-label">📝 答案</div>
-            <div class="ai-answer-content">${esc(answer)}</div>
-        </div>`;
-    }
 
     chapters.forEach((ch, ci) => {
         html += `<div class="mb-3" data-chapter-idx="${ci}">`;
