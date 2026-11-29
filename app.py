@@ -318,6 +318,35 @@ def auth_logout():
     session.clear()
     return jsonify({"msg": "已退出登录"})
 
+@app.route("/api/auth/password", methods=["POST"])
+@login_required
+def change_password():
+    """修改密码：校验旧密码后写入新密码的 hash。当前登录态保持不变。"""
+    data = request.get_json(silent=True) or {}
+    old_password = data.get("old_password") or ""
+    new_password = data.get("new_password") or ""
+
+    if not old_password or not new_password:
+        return jsonify({"error": "请填写旧密码和新密码"}), 400
+    if len(new_password) < 6:
+        return jsonify({"error": "新密码至少 6 位"}), 400
+    if new_password == old_password:
+        return jsonify({"error": "新密码不能与旧密码相同"}), 400
+
+    conn = get_db()
+    user = conn.execute("SELECT password_hash FROM users WHERE id = ?", (uid(),)).fetchone()
+    if not user or not check_password_hash(user["password_hash"], old_password):
+        conn.close()
+        return jsonify({"error": "旧密码不正确"}), 400
+
+    conn.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (generate_password_hash(new_password), uid())
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"msg": "密码已修改"})
+
 # ==================== 工具函数 ====================
 
 def update_kp_status(kp_id):

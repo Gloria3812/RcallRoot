@@ -45,17 +45,55 @@ function setUser(user) {
         avatar.textContent = (display[0] || "🌱").toUpperCase();
         nameEl.textContent = display;
         nameEl.title = user.account || "";
+        // 菜单头部：昵称 + 账号（移动端隐藏了顶部昵称，这里仍能看到当前是谁）
+        document.getElementById("nav-menu-title").textContent = display;
+        const accountEl = document.getElementById("nav-menu-account");
+        accountEl.textContent = user.account || "";
+        accountEl.style.display = user.account && user.account !== display ? "block" : "none";
     } else {
         navUser.classList.add("hidden");
+        closeUserMenu();
     }
 }
 
 function showLogin() {
     currentUser = null;
+    closeUserMenu();
     document.getElementById("auth-overlay").classList.remove("hidden");
     document.getElementById("auth-error").textContent = "";
     document.getElementById("nav-user").classList.add("hidden");
 }
+
+// ==================== 右上角设置菜单 ====================
+function toggleUserMenu(e) {
+    if (e) e.stopPropagation();
+    const menu = document.getElementById("nav-menu");
+    setUserMenuOpen(menu.classList.contains("hidden"));
+}
+
+function closeUserMenu() {
+    setUserMenuOpen(false);
+}
+
+function setUserMenuOpen(open) {
+    const menu = document.getElementById("nav-menu");
+    const btn = document.getElementById("nav-menu-btn");
+    if (!menu || !btn) return;
+    menu.classList.toggle("hidden", !open);
+    btn.classList.toggle("open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+// 点菜单外部 / 按 Esc 关闭
+document.addEventListener("click", (e) => {
+    const menu = document.getElementById("nav-menu");
+    const btn = document.getElementById("nav-menu-btn");
+    if (!menu || menu.classList.contains("hidden")) return;
+    if (!menu.contains(e.target) && !btn.contains(e.target)) setUserMenuOpen(false);
+});
+document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") setUserMenuOpen(false);
+});
 
 function hideLogin() {
     document.getElementById("auth-overlay").classList.add("hidden");
@@ -133,6 +171,56 @@ async function doLogout() {
     if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") submitAuth(); });
 });
 
+// ==================== 修改密码 ====================
+function openPasswordModal() {
+    ["input-old-password", "input-new-password", "input-confirm-password"].forEach(id => {
+        document.getElementById(id).value = "";
+    });
+    document.getElementById("password-error").textContent = "";
+    showModal("modal-password");
+    setTimeout(() => document.getElementById("input-old-password").focus(), 50);
+}
+
+async function submitPasswordChange() {
+    const oldPwd = document.getElementById("input-old-password").value;
+    const newPwd = document.getElementById("input-new-password").value;
+    const confirmPwd = document.getElementById("input-confirm-password").value;
+    const errEl = document.getElementById("password-error");
+    errEl.textContent = "";
+
+    if (!oldPwd || !newPwd) { errEl.textContent = "请填写当前密码和新密码"; return; }
+    if (newPwd.length < 6) { errEl.textContent = "新密码至少 6 位"; return; }
+    if (newPwd !== confirmPwd) { errEl.textContent = "两次输入的新密码不一致"; return; }
+    if (newPwd === oldPwd) { errEl.textContent = "新密码不能与旧密码相同"; return; }
+
+    const btn = document.getElementById("password-submit");
+    btn.disabled = true;
+    try {
+        const resp = await fetch(API + "/auth/password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ old_password: oldPwd, new_password: newPwd })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            errEl.textContent = data.error || "修改失败，请重试";
+            return;
+        }
+        closeModal("modal-password");
+        showToast("密码已修改");
+    } catch (e) {
+        errEl.textContent = "网络错误，请重试";
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+// 修改密码框内回车提交
+["input-old-password", "input-new-password", "input-confirm-password"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") submitPasswordChange(); });
+});
+
 // 启动：先确认登录状态，再决定显示登录框还是加载数据
 async function boot() {
     try {
@@ -159,39 +247,82 @@ document.addEventListener("DOMContentLoaded", () => {
     const fixStyle = document.createElement("style");
     fixStyle.textContent = ".hidden{display:none!important}";
     document.head.appendChild(fixStyle);
-    boot();
-    // 窗口大小改变时重算
-    window.addEventListener("resize", () => {
-        const activeNav = document.querySelector(".nav-tab.active");
-        const activeRev = document.querySelector(".review-modes button.active");
-        if (activeNav) moveTabSlider("nav-tabs", activeNav.id);
-        if (activeRev) moveTabSlider("review-modes", activeRev.id);
-    });
-});
 
-// Tailwind CDN + 字体加载完毕后，一次性定位滑块并开启过渡动画
-function initSliders() {
-    const navActive = document.querySelector(".nav-tab.active");
-    const revActive = document.querySelector(".review-modes button.active");
-    if (navActive) moveTabSlider("nav-tabs", navActive.id);
-    if (revActive) moveTabSlider("review-modes", revActive.id);
-    // 开启过渡动画（CSS 默认 transition: none，定位完成后才能开）
-    document.querySelectorAll(".tab-slider").forEach(s => s.classList.add("ready"));
-}
-window.addEventListener("load", () => {
-    initSliders();
-    setTimeout(initSliders, 300); // 慢网兜底
+    // 先摆好滑块再做别的事：DOMContentLoaded 里同步定位，一次绘制就是对的
+    positionSliders();
+    observeSliders();
+
+    boot();
+
+    window.addEventListener("resize", () => positionSliders(false));
+    // 字体加载完成后宽度可能变化
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => positionSliders(false));
+    }
+    // 所有资源就绪后再兜一次
+    window.addEventListener("load", () => positionSliders(false));
 });
 
 // ==================== 分段控件滑动指示器 ====================
-function moveTabSlider(containerId, activeBtnId) {
+// 滑块是绝对定位的，位置和宽度都取自「当前 tab 渲染后的真实尺寸」。
+// 但 tab 的宽度不是一次就确定的：复习角标（77 / 8）是异步接口返回后才插进 DOM 的，
+// 字体加载也会改变文字宽度。以前只在 window.load + 300ms 定位一次，角标一出现
+// 整个 tab 变宽、滑块还停在旧位置 —— 就是刷新时"先错位、再滑回去"的根因。
+// 现在：DOMContentLoaded 同步定位一次，之后用 ResizeObserver 跟随尺寸变化。
+let _sliderAnimUntil = 0;   // 切换动画的结束时间，用来判断"现在是不是正在滑"
+
+function moveTabSlider(containerId, activeBtnId, animate = true) {
     const container = document.getElementById(containerId);
     const activeBtn = document.getElementById(activeBtnId);
     if (!container || !activeBtn) return;
     const slider = container.querySelector(".tab-slider");
     if (!slider) return;
+
+    if (animate) {
+        _sliderAnimUntil = performance.now() + 400;
+    } else if (performance.now() < _sliderAnimUntil) {
+        // 用户刚点了 tab、滑块还在滑：这时候如果有角标/尺寸变化来重排，
+        // 不能抢过去用 transition:none 硬跳，弹性就没了 —— 让它平滑地改目标
+        animate = true;
+    }
+    if (!animate) {
+        // 非切换时（加载、缩放、角标）的重新定位必须瞬时完成，否则会看到滑块从旧位置滑过去
+        slider.style.transition = "none";
+    }
     slider.style.left = activeBtn.offsetLeft + "px";
     slider.style.width = activeBtn.offsetWidth + "px";
+    if (activeBtn.offsetWidth > 0) slider.style.visibility = "visible";
+    if (!animate) {
+        void slider.offsetWidth;         // 强制回流，让 transition:none 立刻生效
+        slider.style.transition = "";    // 恢复 CSS 里的过渡（.ready 才真正有动画）
+    }
+}
+
+// 重新定位所有滑块。animate=false 用于布局变化，true 用于用户点击切换 tab
+function positionSliders(animate = false) {
+    const navActive = document.querySelector(".nav-tab.active");
+    const revActive = document.querySelector("#review-modes button.active");
+    if (navActive) moveTabSlider("nav-tabs", navActive.id, animate);
+    if (revActive) moveTabSlider("review-modes", revActive.id, animate);
+    // 首次定位完成后才开启过渡动画，避免首帧抖到正确位置的过程被动画放大
+    if (!animate) document.querySelectorAll(".tab-slider").forEach(s => s.classList.add("ready"));
+}
+
+// 只重排复习页里的「列表 / 闪卡」滑块（不动顶部 tab，避免打断切换动画）
+function positionReviewSlider() {
+    const revActive = document.querySelector("#review-modes button.active");
+    if (revActive) moveTabSlider("review-modes", revActive.id, false);
+}
+
+// 监听每个 tab 的尺寸变化（角标出现、字体加载、窗口缩放、面板从隐藏切到显示都会触发）
+let _sliderRO = null;
+function observeSliders() {
+    if (!("ResizeObserver" in window)) return;
+    const targets = document.querySelectorAll("#nav-tabs .nav-tab, #review-modes button");
+    if (!targets.length) return;
+    if (_sliderRO) _sliderRO.disconnect();
+    _sliderRO = new ResizeObserver(() => positionSliders(false));
+    targets.forEach(t => _sliderRO.observe(t));
 }
 
 // ==================== Tab 切换 ====================
@@ -207,11 +338,9 @@ function switchTab(tab) {
 
     if (tab === "review") {
         loadReviewFilters(); loadTodayReviews(); loadTodayErrors();
-        // 复习面板刚变为可见，需要等 transition 完成后才能正确读取 offset
-        setTimeout(() => {
-            const activeRev = document.querySelector(".review-modes button.active");
-            if (activeRev) moveTabSlider("review-modes", activeRev.id);
-        }, 300);
+        // 只重排复习页内的分段控件。这里千万不能用 positionSliders()——
+        // 它会把顶部 tab 滑块也一起瞬时摆正，正好打断刚刚开始的弹性动画。
+        requestAnimationFrame(positionReviewSlider);
     }
     if (tab === "knowledge") loadSubjects();
     if (tab === "stats") loadStats();
@@ -1722,6 +1851,7 @@ async function loadTodayReviews() {
     const badge = document.getElementById("review-badge");
     if (count > 0) { badge.textContent = count; badge.classList.remove("hidden"); }
     else { badge.classList.add("hidden"); }
+    positionSliders(false);   // 角标会改变 tab 宽度，立刻重排滑块
 
     // 进度条 —— 基于后端真实数据：已完成 done / 总量 total
     const pb = document.getElementById("review-progress-bar");
@@ -1887,6 +2017,7 @@ async function loadReviewBadge() {
     const badge = document.getElementById("review-badge");
     if (count > 0) { badge.textContent = count; badge.classList.remove("hidden"); }
     else { badge.classList.add("hidden"); }
+    positionSliders(false);   // 角标会改变 tab 宽度，立刻重排滑块
 }
 
 async function loadErrorBadge() {
@@ -1896,6 +2027,7 @@ async function loadErrorBadge() {
         const badge = document.getElementById("error-badge");
         if (count > 0) { badge.textContent = count; badge.classList.remove("hidden"); }
         else { badge.classList.add("hidden"); }
+        positionSliders(false);   // 角标会改变 tab 宽度，立刻重排滑块
     } catch (e) { /* 静默 */ }
 }
 
