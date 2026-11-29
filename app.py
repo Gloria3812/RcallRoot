@@ -1297,6 +1297,11 @@ def call_ai_api(messages, max_tokens=2000, use_vision=False):
     # GLM 推理模型支持思考开关（用户可配置，默认开启保证识题质量）
     if use_vision and model.startswith("glm"):
         payload["thinking"] = {"type": config.get("vision_thinking", "enabled")}
+    # DeepSeek V4.x 用 reasoning_effort 控制思考深度（low / high / max，默认 high）
+    # 关闭"深度思考"时降到 low：思考 token 约少一半，识题更快也更省
+    elif use_vision and model.startswith("deepseek"):
+        if config.get("vision_thinking", "enabled") == "disabled":
+            payload["reasoning_effort"] = "low"
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}"
@@ -1306,7 +1311,15 @@ def call_ai_api(messages, max_tokens=2000, use_vision=False):
     if not resp.ok:
         raise Exception(f"AI API 错误 {resp.status_code}: {resp.text[:300]}")
     data = resp.json()
-    return data["choices"][0]["message"]["content"]
+    choice = data["choices"][0]
+    content = choice["message"].get("content") or ""
+    # 推理模型的"思考"也算输出 token：思考太久会把配额吃光，导致 content 为空或半截 JSON
+    if choice.get("finish_reason") == "length":
+        raise Exception(
+            "AI 输出被截断（思考内容占满了输出配额）。请重试；"
+            "若反复出现，可在识题面板关闭「深度思考」再试"
+        )
+    return content
 
 
 def safe_json_loads(text):
@@ -1382,7 +1395,7 @@ def save_ai_config():
 
 # ==================== AI 分析 API ====================
 
-AI_ANALYZE_PROMPT = """你是一位资深中国K-12教育专家和知识体系构建师。请分析以下内容，提取其中的知识点并组织成体系。
+AI_ANALYZE_PROMPT = r"""你是一位资深中国K-12教育专家和知识体系构建师。请分析以下内容，提取其中的知识点并组织成体系。
 
 请严格按照以下JSON格式返回，不要包含其他内容：
 
@@ -1512,7 +1525,12 @@ def ai_analyze():
                 "content": system_prompt + "\n\n请分析以下内容：\n" + content
             }]
 
-        result_text = call_ai_api(messages, max_tokens=4000, use_vision=(analyze_type == "image"))
+        # 识图要留足输出配额：推理模型的思考 token 也算在这里面（复杂题目可能用到 8000+）
+        result_text = call_ai_api(
+            messages,
+            max_tokens=16000 if analyze_type == "image" else 4000,
+            use_vision=(analyze_type == "image")
+        )
 
         # 尝试从返回文本中提取 JSON
         json_start = result_text.find("{")
