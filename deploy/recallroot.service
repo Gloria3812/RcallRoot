@@ -1,0 +1,16 @@
+[Unit]
+Description=RecallRoot (Flask via gunicorn)
+After=network.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__APP_DIR__
+Environment=PYTHONUNBUFFERED=1
+# 单进程 + 多线程：AI 识图可能耗时 1~3 分钟，线程模型可以同时响应其他请求
+ExecStart=__APP_DIR__/.venv/bin/gunicorn -w 1 --threads 8 --timeout 300 -b 127.0.0.1:5050 app:app
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
